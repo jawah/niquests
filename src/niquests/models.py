@@ -17,7 +17,7 @@ import encodings.idna  # noqa: F401
 import warnings
 
 try:
-    import orjson as _json  # type: ignore[import]
+    import meteorjson as _json  # type: ignore[import]
 except ImportError:
     import json as _json
 

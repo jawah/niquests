@@ -96,10 +96,10 @@ Immediately swap your OpenSSL/LibreSSL default for a known BoringSSL backend, us
 
     $ python -m pip install niquests[utls]
 
-- **Brotli**, **Zstandard** (zstd) and **orjson**
+- **Brotli**, **Zstandard** (zstd) and **meteorjson**
 
 Niquests can run significantly faster when your environment is capable of decompressing Brotli, and Zstd.
-Also, we took the liberty to allows using the alternative json decoder ``orjson`` that is faster than the
+Also, we took the liberty to allows using the alternative json decoder ``meteorjson`` that is faster than the
 standard json library.
 
 To immediately benefit from this, run::
@@ -110,7 +110,7 @@ To immediately benefit from this, run::
 
 .. note:: You can install every optionals by running ``pip install niquests[full]``.
 
-If you don't want ``orjson`` to be present and only zstd for example, run::
+If you don't want ``meteorjson`` to be present and only zstd for example, run::
 
     $ python -m pip install niquests[zstd]
 

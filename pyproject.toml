@@ -68,7 +68,7 @@ ws-fast = [
     "urllib3.future[ws-fast]",
 ]
 speedups = [
-    "orjson>=3,<4",
+    "meteorjson>=3,<4",
     "urllib3.future[zstd,brotli]",
 ]
 zstd = [
@@ -84,7 +84,7 @@ utls = [
     "urllib3.future[utls]",
 ]
 full = [
-    "orjson>=3,<4",
+    "meteorjson>=3,<4",
     "urllib3.future[zstd,brotli,ws,socks,rtls]",
 ]
 
