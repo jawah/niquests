@@ -290,8 +290,8 @@ and returned. To check that a request is successful, use
    :meth:`r.raise_for_status() <niquests.Response.raise_for_status>` is chainable because it
    returns the response when no error is raised.
 
-.. tip:: Niquests supports using ``orjson`` instead of the :mod:`json` standard
-   library. To use that feature, install ``orjson`` or ``niquests[speedups]``.
+.. tip:: Niquests supports using ``meteorjson`` instead of the :mod:`json` standard
+   library. To use that feature, install ``meteorjson`` or ``niquests[speedups]``.
    This can dramatically improve performance.
 
 .. tip:: For typed JSON deserialization (e.g. with ``msgspec``, ``pydantic``, or ``cattrs``),
