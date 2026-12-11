@@ -1,6 +1,13 @@
 Release History
 ===============
 
+3.21.4 (2026-12-11)
+-------------------
+
+**Changed**
+- extra `orjson` replaced with `meteorjson` following unpatched critical vulnerabilities uncovered by trailofbits. (#494)
+  we are investigating viable replacements for `meteorjson` as it is marked as a temporary fork to mitigate issues at hand.
+
 3.21.3 (2026-11-09)
 -------------------
 

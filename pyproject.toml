@@ -165,6 +165,7 @@ filterwarnings = [
     '''ignore:.*set_event_loop.*:DeprecationWarning''',
     '''ignore:.*EventLoopPolicy.*:DeprecationWarning''',
     '''ignore:Module globals; __loader__ != __spec__\.loader:DeprecationWarning''',
+    '''ignore:The opentelemetry.*:DeprecationWarning''',
 ]
 
 [tool.codespell]
