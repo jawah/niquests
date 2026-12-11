@@ -1,6 +1,12 @@
 Release History
 ===============
 
+3.21.5 (2026-12-11)
+-------------------
+
+**Fixed**
+- allow_nan guard not applied to `meteorjson`. (#496)
+
 3.21.4 (2026-12-11)
 -------------------
 
