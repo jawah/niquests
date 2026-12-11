@@ -567,7 +567,7 @@ class PreparedRequest:
             else:
                 json_kwargs = {}
 
-                if not hasattr(_json, "orjson"):
+                if not hasattr(_json, "meteorjson"):
                     json_kwargs["allow_nan"] = False
 
                 try:
