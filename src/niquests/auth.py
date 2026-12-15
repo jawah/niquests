@@ -287,6 +287,13 @@ class HTTPDigestAuth(AuthBase):
             pat = re.compile(r"digest ", flags=re.IGNORECASE)
             state.chal = parse_dict_header(pat.sub("", s_auth, count=1))
 
+            digest_header = self.build_digest_header(r.request.method, r.request.url)
+
+            if digest_header is None:
+                # The challenge cannot be answered, return it as is instead of retrying.
+                state.num_401_calls = 1
+                return r
+
             # Consume content and release the original connection
             # to allow our new request to reuse the same one.
             await r.content
@@ -295,7 +302,7 @@ class HTTPDigestAuth(AuthBase):
             extract_cookies_to_jar(prep._cookies, r.request, r.raw)
             prep.prepare_cookies(prep._cookies)
 
-            prep.headers["Authorization"] = self.build_digest_header(prep.method, prep.url)
+            prep.headers["Authorization"] = digest_header
             _r = await r.connection.send(prep, **kwargs)
             _r.history.append(r)
             _r.request = prep
@@ -332,6 +339,13 @@ class HTTPDigestAuth(AuthBase):
             pat = re.compile(r"digest ", flags=re.IGNORECASE)
             state.chal = parse_dict_header(pat.sub("", s_auth, count=1))
 
+            digest_header = self.build_digest_header(r.request.method, r.request.url)
+
+            if digest_header is None:
+                # The challenge cannot be answered, return it as is instead of retrying.
+                state.num_401_calls = 1
+                return r
+
             # Consume content and release the original connection
             # to allow our new request to reuse the same one.
             r.content
@@ -340,7 +354,7 @@ class HTTPDigestAuth(AuthBase):
             extract_cookies_to_jar(prep._cookies, r.request, r.raw)
             prep.prepare_cookies(prep._cookies)
 
-            prep.headers["Authorization"] = self.build_digest_header(prep.method, prep.url)
+            prep.headers["Authorization"] = digest_header
             _r = r.connection.send(prep, **kwargs)
             _r.history.append(r)
             _r.request = prep
@@ -357,7 +371,10 @@ class HTTPDigestAuth(AuthBase):
         assert state is not None
         # If we have a saved nonce, skip the 401
         if state.last_nonce:
-            r.headers["Authorization"] = self.build_digest_header(r.method, r.url)
+            digest_header = self.build_digest_header(r.method, r.url)
+
+            if digest_header is not None:
+                r.headers["Authorization"] = digest_header
         try:
             state.pos = r.body.tell()
         except AttributeError:
@@ -408,7 +425,10 @@ class AsyncHTTPDigestAuth(HTTPDigestAuth, AsyncAuthBase):
         assert state is not None
         # If we have a saved nonce, skip the 401
         if state.last_nonce:
-            r.headers["Authorization"] = self.build_digest_header(r.method, r.url)
+            digest_header = self.build_digest_header(r.method, r.url)
+
+            if digest_header is not None:
+                r.headers["Authorization"] = digest_header
         try:
             if iscoroutinefunction(r.body.tell):
                 state.pos = await r.body.tell()
