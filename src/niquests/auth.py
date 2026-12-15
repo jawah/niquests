@@ -23,6 +23,7 @@ from .utils import parse_dict_header
 
 if typing.TYPE_CHECKING:
     from .models import PreparedRequest
+    from .typing import AsyncBodyType, BodyType
 
 CONTENT_TYPE_FORM_URLENCODED: str = "application/x-www-form-urlencoded"
 CONTENT_TYPE_MULTI_PART: str = "multipart/form-data"
@@ -138,7 +139,34 @@ class HTTPDigestAuth(AuthBase):
         if state is None or not state.init:
             self._thread_local.set(DigestAuthState(init=True))
 
-    def build_digest_header(self, method: str, url: str) -> str | None:
+    @staticmethod
+    def _select_qop(qop: str) -> str | None:
+        """Pick the quality of protection to answer with, from the comma separated list the server offers."""
+        qop_options = [option.strip() for option in qop.split(",")]
+
+        if "auth" in qop_options:
+            return "auth"
+
+        if "auth-int" in qop_options:
+            return "auth-int"
+
+        return None
+
+    def _digest_header_for(self, method: str, url: str, body: BodyType | AsyncBodyType | None) -> str | None:
+        """Only hand the body over when the challenge needs it, so that subclasses overriding
+        ``build_digest_header(method, url)`` keep working for every challenge that already worked."""
+        state = self._thread_local.get(None)
+
+        assert state is not None
+
+        qop = state.chal.get("qop")
+
+        if qop and self._select_qop(qop) == "auth-int":
+            return self.build_digest_header(method, url, body)
+
+        return self.build_digest_header(method, url)
+
+    def build_digest_header(self, method: str, url: str, body: BodyType | AsyncBodyType | None = None) -> str | None:
         state = self._thread_local.get(None)
 
         assert state is not None
@@ -204,8 +232,29 @@ class HTTPDigestAuth(AuthBase):
         if p_parsed.query:
             path += f"?{p_parsed.query}"
 
+        qop_value: str | None = None
+
+        if qop:
+            qop_value = self._select_qop(qop)
+
+            if qop_value is None:
+                return None
+
         A1 = f"{self.username}:{realm}:{self.password}"
         A2 = f"{method}:{path}"
+
+        if qop_value == "auth-int":
+            # RFC 7616 section 3.4.3: the hash of the entity body is part of A2.
+            if body is None:
+                entity_body = b""
+            elif isinstance(body, str):
+                entity_body = body.encode("utf-8")
+            elif isinstance(body, (bytes, bytearray)):
+                entity_body = bytes(body)
+            else:
+                # Only in-memory bodies can be hashed, files and iterators are not supported.
+                return None
+            A2 = f"{A2}:{hash_utf8(entity_body)}"
 
         HA1 = hash_utf8(A1)
         HA2 = hash_utf8(A2)
@@ -229,12 +278,9 @@ class HTTPDigestAuth(AuthBase):
 
         if not qop:
             respdig = KD(HA1, f"{nonce}:{HA2}")
-        elif qop == "auth" or "auth" in qop.split(","):
-            noncebit = f"{nonce}:{ncvalue}:{cnonce}:auth:{HA2}"
-            respdig = KD(HA1, noncebit)
         else:
-            # XXX handle auth-int.
-            return None
+            noncebit = f"{nonce}:{ncvalue}:{cnonce}:{qop_value}:{HA2}"
+            respdig = KD(HA1, noncebit)
 
         state.last_nonce = nonce
 
@@ -247,7 +293,7 @@ class HTTPDigestAuth(AuthBase):
         if entdig:
             base += f', digest="{entdig}"'
         if qop:
-            base += f', qop="auth", nc={ncvalue}, cnonce="{cnonce}"'
+            base += f', qop="{qop_value}", nc={ncvalue}, cnonce="{cnonce}"'
 
         return f"Digest {base}"
 
@@ -287,6 +333,13 @@ class HTTPDigestAuth(AuthBase):
             pat = re.compile(r"digest ", flags=re.IGNORECASE)
             state.chal = parse_dict_header(pat.sub("", s_auth, count=1))
 
+            digest_header = self._digest_header_for(r.request.method, r.request.url, r.request.body)
+
+            if digest_header is None:
+                # The challenge cannot be answered, return it as is instead of retrying.
+                state.num_401_calls = 1
+                return r
+
             # Consume content and release the original connection
             # to allow our new request to reuse the same one.
             await r.content
@@ -295,7 +348,7 @@ class HTTPDigestAuth(AuthBase):
             extract_cookies_to_jar(prep._cookies, r.request, r.raw)
             prep.prepare_cookies(prep._cookies)
 
-            prep.headers["Authorization"] = self.build_digest_header(prep.method, prep.url)
+            prep.headers["Authorization"] = digest_header
             _r = await r.connection.send(prep, **kwargs)
             _r.history.append(r)
             _r.request = prep
@@ -332,6 +385,13 @@ class HTTPDigestAuth(AuthBase):
             pat = re.compile(r"digest ", flags=re.IGNORECASE)
             state.chal = parse_dict_header(pat.sub("", s_auth, count=1))
 
+            digest_header = self._digest_header_for(r.request.method, r.request.url, r.request.body)
+
+            if digest_header is None:
+                # The challenge cannot be answered, return it as is instead of retrying.
+                state.num_401_calls = 1
+                return r
+
             # Consume content and release the original connection
             # to allow our new request to reuse the same one.
             r.content
@@ -340,7 +400,7 @@ class HTTPDigestAuth(AuthBase):
             extract_cookies_to_jar(prep._cookies, r.request, r.raw)
             prep.prepare_cookies(prep._cookies)
 
-            prep.headers["Authorization"] = self.build_digest_header(prep.method, prep.url)
+            prep.headers["Authorization"] = digest_header
             _r = r.connection.send(prep, **kwargs)
             _r.history.append(r)
             _r.request = prep
@@ -357,7 +417,10 @@ class HTTPDigestAuth(AuthBase):
         assert state is not None
         # If we have a saved nonce, skip the 401
         if state.last_nonce:
-            r.headers["Authorization"] = self.build_digest_header(r.method, r.url)
+            digest_header = self._digest_header_for(r.method, r.url, r.body)
+
+            if digest_header is not None:
+                r.headers["Authorization"] = digest_header
         try:
             state.pos = r.body.tell()
         except AttributeError:
@@ -408,7 +471,10 @@ class AsyncHTTPDigestAuth(HTTPDigestAuth, AsyncAuthBase):
         assert state is not None
         # If we have a saved nonce, skip the 401
         if state.last_nonce:
-            r.headers["Authorization"] = self.build_digest_header(r.method, r.url)
+            digest_header = self._digest_header_for(r.method, r.url, r.body)
+
+            if digest_header is not None:
+                r.headers["Authorization"] = digest_header
         try:
             if iscoroutinefunction(r.body.tell):
                 state.pos = await r.body.tell()

@@ -834,6 +834,17 @@ class TestRequests:
         finally:
             niquests.sessions.get_netrc_auth = old_auth
 
+    @pytest.mark.parametrize("body", [b"Hello, world!", "Hello, world!", None])
+    def test_DIGEST_AUTH_INT_HTTP_200_OK_GET(self, httpbin, body):
+        for authtype in self.digest_auth_algo:
+            url = httpbin("digest-auth", "auth-int", "user", "pass", authtype)
+
+            r = niquests.get(url, data=body, auth=HTTPDigestAuth("user", "pass"))
+            assert r.status_code == 200
+
+            r = niquests.get(url, data=body, auth=HTTPDigestAuth("user", "wrongpass"))
+            assert r.status_code == 401
+
     def test_DIGEST_HTTP_200_OK_GET(self, httpbin):
         for authtype in self.digest_auth_algo:
             auth = HTTPDigestAuth("user", "pass")
