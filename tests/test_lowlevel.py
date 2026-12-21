@@ -6,7 +6,7 @@ import io
 import pickle
 import sys
 import threading
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from http.client import parse_headers
 from json import JSONDecodeError
 from urllib.request import parse_http_list, parse_keqv_list
@@ -14,12 +14,16 @@ from urllib.request import parse_http_list, parse_keqv_list
 import aiofiles
 import pytest
 from aiofiles.tempfile import NamedTemporaryFile
-from niquests.packages.urllib3.exceptions import SecurityWarning
+from jh2.exceptions import StreamClosedError
+from niquests.packages.urllib3.exceptions import InvalidHeader, SecurityWarning
+from packaging.version import Version
 
 import niquests
 from tests.testserver.server import Server, consume_socket_content
 
 from .utils import override_environ
+
+_urllib3_before_2_25_912 = Version(niquests.packages.urllib3.__version__) < Version("2.25.912")
 
 
 def echo_response_handler(sock):
@@ -119,6 +123,38 @@ def test_chunked_encoding_error():
         with pytest.raises(niquests.exceptions.ChunkedEncodingError):
             niquests.get(url)
         close_server.set()  # release server block
+
+
+@pytest.mark.xfail(
+    _urllib3_before_2_25_912,
+    strict=True,
+    raises=InvalidHeader,
+    reason="urllib3-future treats an invalid chunk size as an HTTP header",
+)
+class TestInvalidChunkSize:
+    @pytest.fixture
+    def url(self):
+        server = Server.text_response_server(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\nxx\r\n", request_timeout=0.1
+        )
+        with server as (host, port):
+            yield f"http://{host}:{port}/"
+
+    def test_sync(self, url):
+        with niquests.get(url, stream=True, timeout=5) as r:
+            chunks = r.iter_content(3)
+            assert next(chunks) == b"abc"
+            with pytest.raises(niquests.exceptions.ChunkedEncodingError):
+                next(chunks)
+
+    @pytest.mark.asyncio
+    async def test_async(self, url):
+        async with niquests.AsyncSession(timeout=5) as s:
+            async with await s.get(url, stream=True) as r:
+                chunks = await r.iter_content(3)
+                assert await chunks.__anext__() == b"abc"
+                with pytest.raises(niquests.exceptions.ChunkedEncodingError):
+                    await chunks.__anext__()
 
 
 @pytest.fixture(params=["disconnect", "timeout"])
@@ -1381,10 +1417,23 @@ def h2_server(request):
     import trustme
     from jh2.config import H2Configuration
     from jh2.connection import H2Connection
-    from jh2.events import RequestReceived
+    from jh2.events import DataReceived, RequestReceived
     from jh2.settings import SettingCodes
 
     mode = getattr(request, "param", "success")
+    websocket = mode.startswith("ws_")
+    if websocket:
+        pytest.importorskip("wsproto")
+        if mode in ("ws_eof", "ws_close", "ws_reset"):
+            pytest.importorskip(
+                "niquests.packages.urllib3", minversion="2.25.907", reason="Older transports loop on EOF waiting for credit"
+            )
+        if mode == "ws_tls":
+            pytest.importorskip(
+                "niquests.packages.urllib3", minversion="2.24.908", reason="Older WebSocket cleanup can mask the TLS error"
+            )
+        from wsproto.utilities import generate_accept_token
+
     ca = trustme.CA()
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ca.issue_cert("127.0.0.1").configure_cert(context)
@@ -1410,15 +1459,38 @@ def h2_server(request):
             h2 = H2Connection(config=H2Configuration(client_side=False))
             h2.initiate_connection()
             h2.update_settings({SettingCodes.MAX_CONCURRENT_STREAMS: 1})
+            if websocket:
+                # The first masked, one-byte message consumes seven bytes of credit.
+                window = 7 if mode in ("ws_close", "ws_stall", "ws_reset") else 32
+                h2.update_settings({SettingCodes.ENABLE_CONNECT_PROTOCOL: 1, SettingCodes.INITIAL_WINDOW_SIZE: window})
             conn.sendall(h2.data_to_send())
             while True:
                 data = conn.recv(65535)
                 if not data:
                     return
                 for event in h2.receive_data(data):
+                    if websocket and isinstance(event, DataReceived):
+                        # Wait for the client's first frame so the upgrade has completed.
+                        if mode == "ws_tls":
+                            with socket.socket(fileno=conn.detach()) as plain:
+                                plain.sendall(b"not a TLS record")
+                                release.wait(5)
+                        elif mode == "ws_reset":
+                            h2.reset_stream(event.stream_id, error_code=8)
+                            conn.sendall(h2.data_to_send())
+                            release.wait(5)
+                        elif mode in ("ws_timeout", "ws_stall"):
+                            release.wait(5)  # Withhold WINDOW_UPDATE.
+                        return
                     if not isinstance(event, RequestReceived):
                         continue
                     streams.append(event.stream_id)
+                    if websocket:
+                        key = dict(event.headers)[b"sec-websocket-key"]
+                        h2.send_headers(
+                            event.stream_id, [(b":status", b"200"), (b"sec-websocket-accept", generate_accept_token(key))]
+                        )
+                        continue
                     if mode == "disconnect":
                         return
                     if mode == "timeout":
@@ -1455,10 +1527,83 @@ def h2_server(request):
         if mode == "proxy":
             kwargs["proxies"] = {"https": f"http://{host}:{port}"}
         scheme = "http" if mode == "h2c" else "https"
+        if websocket:
+            scheme = "wss+rfc8441"
+            kwargs = {"verify": ca.cert_pem.bytes(), "timeout": (5, None if mode == "ws_tls" else 0.5)}
         try:
             yield f"{scheme}://{host}:{port}/", kwargs, streams
         finally:
             release.set()
+
+
+xfail_ws_reset = pytest.mark.xfail(
+    _urllib3_before_2_25_912,
+    strict=True,
+    raises=StreamClosedError,
+    reason="urllib3-future writes to a reset HTTP/2 stream",
+)
+
+
+@pytest.mark.parametrize(
+    "h2_server, method, args, expected",
+    [
+        ("ws_eof", "next_payload", (), niquests.exceptions.ChunkedEncodingError),
+        ("ws_tls", "next_payload", (), niquests.exceptions.SSLError),
+        ("ws_tls", "send_payload", (b"x" * 64,), niquests.exceptions.SSLError),
+        ("ws_timeout", "send_payload", (b"x" * 64,), niquests.ReadTimeout),
+        ("ws_eof", "send_payload", (b"x" * 64,), niquests.ConnectionError),
+        pytest.param("ws_reset", "next_payload", (), niquests.exceptions.ChunkedEncodingError, marks=xfail_ws_reset),
+        pytest.param("ws_reset", "send_payload", (b"x" * 64,), niquests.ConnectionError, marks=xfail_ws_reset),
+        pytest.param("ws_reset", "close", (), niquests.ConnectionError, marks=xfail_ws_reset),
+        pytest.param(
+            "ws_close",
+            "close",
+            (),
+            niquests.ConnectionError,
+            marks=pytest.mark.xfail(
+                _urllib3_before_2_25_912,
+                strict=True,
+                raises=AssertionError,
+                reason="urllib3-future needs a second close after EOF",
+            ),
+        ),
+        # Older transports report a timeout on close. Both must release the stream.
+        ("ws_stall", "close", (), None),
+    ],
+    indirect=["h2_server"],
+)
+class TestH2WebSocketErrors:
+    def test_sync(self, h2_server, method, args, expected):
+        url, kwargs, _ = h2_server
+        with niquests.Session(**kwargs) as session:
+            with session.get(url) as r:
+                assert r.raw.version == 20
+                r.extension.send_payload(b"x")
+                try:
+                    with pytest.raises(expected) if expected else suppress(niquests.ReadTimeout):
+                        getattr(r.extension, method)(*args)
+                except StreamClosedError:
+                    # The affected transport retries the failed write on response cleanup.
+                    r.raw.connection.close()
+                    raise
+                if method == "close":
+                    assert r.extension.closed
+
+    @pytest.mark.asyncio
+    async def test_async(self, h2_server, method, args, expected):
+        url, kwargs, _ = h2_server
+        async with niquests.AsyncSession(**kwargs) as session:
+            async with await session.get(url) as r:
+                assert r.raw.version == 20
+                await r.extension.send_payload(b"x")
+                try:
+                    with pytest.raises(expected) if expected else suppress(niquests.ReadTimeout):
+                        await getattr(r.extension, method)(*args)
+                except StreamClosedError:
+                    await r.raw.connection.close()
+                    raise
+                if method == "close":
+                    assert r.extension.closed
 
 
 @pytest.mark.parametrize("h2_server", ["h2c"], indirect=True)

@@ -3,6 +3,34 @@ from __future__ import annotations
 import pytest
 
 from niquests import AsyncSession, Session
+from niquests.exceptions import ContentDecodingError
+
+from .testserver.server import Server
+
+
+@pytest.fixture
+def invalid_gzip_sse():
+    server = Server.text_response_server(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Encoding: gzip\r\nContent-Length: 8\r\n\r\nnot-gzip",
+        request_timeout=0.1,
+    )
+    with server as (host, port):
+        yield f"psse://{host}:{port}/"
+
+
+def test_sse_invalid_encoding(invalid_gzip_sse):
+    with Session(timeout=5) as session:
+        with session.get(invalid_gzip_sse) as response:
+            with pytest.raises(ContentDecodingError):
+                response.extension.next_payload()
+
+
+@pytest.mark.asyncio
+async def test_async_sse_invalid_encoding(invalid_gzip_sse):
+    async with AsyncSession(timeout=5) as session:
+        async with await session.get(invalid_gzip_sse) as response:
+            with pytest.raises(ContentDecodingError):
+                await response.extension.next_payload()
 
 
 @pytest.mark.usefixtures("requires_traefik_tls")
