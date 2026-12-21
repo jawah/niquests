@@ -11,6 +11,7 @@ from aiofiles.tempfile import NamedTemporaryFile
 
 import niquests
 from niquests import AsyncResponse, AsyncSession, Request, Response
+from niquests.auth import AsyncHTTPDigestAuth
 from niquests.exceptions import MultiplexingError
 
 
@@ -64,6 +65,41 @@ async def test_top_level_async_json_encoder_and_tls_configuration():
 
     assert captured["json_encoder"] is encoder
     assert captured["tls_configuration"] is tls_configuration
+
+
+@pytest.mark.asyncio
+async def test_async_digest_auth_ignores_basic_challenge(httpbin):
+    r = await niquests.aget(httpbin("basic-auth", "user", "pass"), auth=AsyncHTTPDigestAuth("user", "pass"))
+    assert r.status_code == 401
+    assert not r.history
+    assert "Authorization" not in r.request.headers
+
+
+@pytest.mark.asyncio
+async def test_async_digest_auth_reuses_nonce(httpbin):
+    async with AsyncSession(auth=AsyncHTTPDigestAuth("user", "pass")) as s:
+        url = httpbin("digest-auth", "auth", "user", "pass", "SHA-256")
+        r = await s.get(url)
+        assert r.status_code == 200
+        assert [response.status_code for response in r.history] == [401]
+        assert "nc=00000001" in r.request.headers["Authorization"]
+
+        r = await s.get(url)
+        assert r.status_code == 200
+        assert not r.history
+        assert "nc=00000002" in r.request.headers["Authorization"]
+
+
+@pytest.mark.asyncio
+async def test_async_digest_auth_file_without_challenge(httpbin):
+    async with NamedTemporaryFile() as fp:
+        await fp.write(b"payload")
+        await fp.seek(0)
+        r = await niquests.apost(httpbin("post"), data=fp, auth=AsyncHTTPDigestAuth("user", "pass"))
+        assert r.status_code == 200
+        upload = r.json()
+        assert upload["data"] == "payload"
+        assert "Authorization" not in upload["headers"]
 
 
 @pytest.mark.asyncio

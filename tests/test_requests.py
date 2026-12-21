@@ -33,7 +33,7 @@ else:
 
 import niquests
 from niquests.adapters import AsyncHTTPAdapter, HTTPAdapter
-from niquests.auth import HTTPDigestAuth, _basic_auth_str
+from niquests.auth import BearerTokenAuth, HTTPBasicAuth, HTTPDigestAuth, HTTPProxyAuth, _basic_auth_str
 from niquests.cookies import cookiejar_from_dict, morsel_to_cookie
 from niquests.exceptions import (
     ChunkedEncodingError,
@@ -776,6 +776,17 @@ class TestRequests:
         r = niquests.get(httpbin("headers"), auth=auth)
         assert r.json()["headers"]["Authorization"] == expected
 
+    def test_token_auth_equality(self):
+        assert BearerTokenAuth("token") == BearerTokenAuth("token")
+        assert BearerTokenAuth("token") != BearerTokenAuth("other")
+
+    @pytest.mark.parametrize("auth", (HTTPBasicAuth, HTTPDigestAuth))
+    def test_auth_equality(self, auth):
+        credentials = auth("user", "pass")
+        assert credentials == auth("user", "pass")
+        assert credentials != auth("other", "pass")
+        assert credentials != auth("user", "other")
+
     def test_basicauth_encodes_byte_strings(self):
         """Ensure b'test' formats as the byte string "test" rather
         than the unicode string "b'test'" in Python 3.
@@ -855,6 +866,20 @@ class TestRequests:
                 session = niquests.Session()
                 session.request(method="GET", url=httpbin())
 
+    def test_http_proxy_auth(self):
+        proxy = Server.basic_response_server(request_timeout=0.1)
+        with proxy as (host, port):
+            r = niquests.get(
+                "http://example.test/resource",
+                proxies={"http": f"http://{host}:{port}"},
+                auth=HTTPProxyAuth("user", "pass"),
+            )
+        assert r.status_code == 200
+        request = proxy.handler_results[0]
+        assert request.startswith(b"GET http://example.test/resource HTTP/1.1\r\n")
+        assert b"\r\nProxy-Authorization: Basic dXNlcjpwYXNz\r\n" in request
+        assert b"\r\nAuthorization:" not in request
+
     def test_proxy_authorization_preserved_on_request(self, httpbin):
         proxy_auth_value = "Bearer XXX"
         session = niquests.Session()
@@ -921,6 +946,12 @@ class TestRequests:
             assert r.status_code == 401
         finally:
             niquests.utils.get_netrc_auth.cache_clear()
+
+    def test_digest_auth_ignores_basic_challenge(self, httpbin):
+        r = niquests.get(httpbin("basic-auth", "user", "pass"), auth=HTTPDigestAuth("user", "pass"))
+        assert r.status_code == 401
+        assert not r.history
+        assert "Authorization" not in r.request.headers
 
     def test_DIGEST_HTTP_200_OK_GET(self, httpbin):
         for authtype in self.digest_auth_algo:

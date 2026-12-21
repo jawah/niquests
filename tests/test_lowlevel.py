@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+import hashlib
+import io
 import sys
 import threading
+from http.client import parse_headers
 from json import JSONDecodeError
+from urllib.request import parse_http_list, parse_keqv_list
 
 import pytest
+from aiofiles.tempfile import NamedTemporaryFile
 
 import niquests
 from tests.testserver.server import Server, consume_socket_content
@@ -186,6 +191,144 @@ def test_conflicting_content_lengths():
         with pytest.raises(niquests.exceptions.InvalidHeader):
             niquests.get(url)
         close_server.set()
+
+
+@pytest.fixture(params=("SHA", "MD5-sess"))
+def digest_upload(request):
+    algorithm = request.param
+    challenge = f'Digest realm="test", nonce="abc", algorithm={algorithm}'
+    if algorithm == "MD5-sess":
+        challenge += ', qop="auth,auth-int"'
+
+    def handler(sock):
+        sock.settimeout(5)
+        with sock.makefile("rb") as stream:
+            line = stream.readline()
+            headers = parse_headers(stream)
+            body = stream.read(int(headers.get("Content-Length", 0)))
+        status = "200 OK" if "Authorization" in headers else f"401 Unauthorized\r\nWWW-Authenticate: {challenge}"
+        sock.sendall(f"HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".encode())
+        return line, headers, body
+
+    body = io.BytesIO(b"skip-body")
+    body.seek(5)
+    return Server(handler, requests_to_handle=2), body, algorithm
+
+
+def assert_digest_upload(response, server, algorithm):
+    assert response.status_code == 200
+    assert [r.status_code for r in response.history] == [401]
+    (line, headers, body), (retry_line, retry_headers, retry_body) = server.handler_results
+    assert line == retry_line == b"PUT /upload?part=2 HTTP/1.1\r\n"
+    assert body == retry_body == b"body"
+    assert "Authorization" not in headers
+    scheme, value = retry_headers["Authorization"].split(" ", 1)
+    assert scheme == "Digest"
+    fields = parse_keqv_list(parse_http_list(value))
+    assert fields["username"] == "user"
+    assert fields["realm"] == "test"
+    assert fields["nonce"] == "abc"
+    assert fields["uri"] == "/upload?part=2"
+    assert fields["algorithm"] == algorithm
+    if algorithm == "SHA":
+        assert "qop" not in fields
+        # Without qop the response is fixed for this nonce, method and URI.
+        assert fields["response"] == "8408f77bdb83ee2d467df5d585d6ef51a3998ae3"
+    else:
+        assert fields["qop"] == "auth"
+        assert fields["nc"] == "00000001"
+        cnonce = fields["cnonce"]
+        credentials = hashlib.md5(b"user:test:pass").hexdigest()
+        ha1 = hashlib.md5(f"{credentials}:abc:{cnonce}".encode()).hexdigest()
+        ha2 = hashlib.md5(b"PUT:/upload?part=2").hexdigest()
+        expected = hashlib.md5(f"{ha1}:abc:00000001:{cnonce}:auth:{ha2}".encode()).hexdigest()
+        assert fields["response"] == expected
+
+
+def test_digest_auth_rewinds_upload(digest_upload):
+    server, body, algorithm = digest_upload
+    with server as (host, port):
+        auth = niquests.auth.HTTPDigestAuth("user", "pass")
+        r = niquests.put(f"http://{host}:{port}/upload?part=2", data=body, auth=auth)
+    assert_digest_upload(r, server, algorithm)
+
+
+@pytest.mark.asyncio
+async def test_async_digest_auth_rewinds_upload(digest_upload):
+    server, body, algorithm = digest_upload
+    with server as (host, port):
+        auth = niquests.auth.AsyncHTTPDigestAuth("user", "pass")
+        r = await niquests.aput(f"http://{host}:{port}/upload?part=2", data=body, auth=auth)
+    assert_digest_upload(r, server, algorithm)
+
+
+@pytest.mark.asyncio
+async def test_async_digest_auth_rewinds_async_file(digest_upload):
+    server, _, algorithm = digest_upload
+    async with NamedTemporaryFile() as body:
+        await body.write(b"body")
+        await body.seek(0)
+        with server as (host, port):
+            auth = niquests.auth.AsyncHTTPDigestAuth("user", "pass")
+            r = await niquests.aput(f"http://{host}:{port}/upload?part=2", data=body, auth=auth)
+    assert_digest_upload(r, server, algorithm)
+
+
+@pytest.fixture(
+    params=[
+        "404 Not Found",
+        '401 Unauthorized\r\nWWW-Authenticate: Basic realm="test"',
+        '401 Unauthorized\r\nWWW-Authenticate: Digest realm="test", nonce="abc", qop="auth-int"',
+    ],
+    ids=["not-found", "basic", "auth-int"],
+)
+def digest_no_retry(request):
+    response = f"HTTP/1.1 {request.param}\r\nContent-Length: 6\r\nConnection: close\r\n\r\ndenied"
+    with Server.text_response_server(response, request_timeout=0.1) as (host, port):
+        yield f"http://{host}:{port}/upload", int(request.param[:3])
+
+
+def test_digest_auth_leaves_upload_at_end_without_retry(digest_no_retry):
+    url, status = digest_no_retry
+    body = io.BytesIO(b"payload")
+    auth = niquests.auth.HTTPDigestAuth("user", "pass")
+    with niquests.put(url, data=body, auth=auth, stream=True) as r:
+        assert r.status_code == status
+        assert not r.history
+        assert r.content == b"denied"
+        assert body.tell() == len(b"payload")
+
+
+@pytest.mark.asyncio
+async def test_async_digest_auth_leaves_upload_at_end_without_retry(digest_no_retry):
+    url, status = digest_no_retry
+    body = io.BytesIO(b"payload")
+    auth = niquests.auth.AsyncHTTPDigestAuth("user", "pass")
+    async with await niquests.aput(url, data=body, auth=auth, stream=True) as r:
+        assert r.status_code == status
+        assert not r.history
+        assert await r.content == b"denied"
+        assert body.tell() == len(b"payload")
+
+
+def test_digest_auth_discards_unsupported_challenge(httpbin):
+    with niquests.Session(auth=niquests.auth.HTTPDigestAuth("user", "pass")) as s:
+        assert s.get(httpbin("digest-auth", "auth", "user", "pass")).status_code == 200
+        # Reject the cached credentials and offer only auth-int.
+        r = s.get(httpbin("digest-auth", "auth-int", "user", "changed"))
+        assert r.status_code == 401
+        assert not r.history
+        assert "Authorization" not in s.get(httpbin("headers")).json()["headers"]
+
+
+def test_digest_auth_unknown_algorithm():
+    response = (
+        "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n"
+        'WWW-Authenticate: Digest realm="test", nonce="abc", algorithm=UNKNOWN\r\n\r\n'
+    )
+    with Server.text_response_server(response, request_timeout=0.1) as (host, port):
+        with pytest.raises(ValueError, match="UNKNOWN.*not supported"):
+            niquests.get(f"http://{host}:{port}/", auth=niquests.auth.HTTPDigestAuth("user", "pass"))
 
 
 @pytest.mark.xfail(

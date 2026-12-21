@@ -149,8 +149,6 @@ class HTTPDigestAuth(AuthBase):
         algorithm = state.chal.get("algorithm")
         opaque = state.chal.get("opaque")
 
-        hash_utf8: typing.Callable[[str | bytes], str] | None = None
-
         if algorithm is None:
             _algorithm = "MD5"
         else:
@@ -193,11 +191,6 @@ class HTTPDigestAuth(AuthBase):
 
         KD = lambda s, d: hash_utf8(f"{s}:{d}")  # noqa:E731
 
-        if hash_utf8 is None:
-            return None
-
-        # XXX not implemented yet
-        entdig = None
         p_parsed = urlparse(url)
         #: path is request-uri defined in RFC 2616 which should not be empty
         path = p_parsed.path or "/"
@@ -233,7 +226,8 @@ class HTTPDigestAuth(AuthBase):
             noncebit = f"{nonce}:{ncvalue}:{cnonce}:auth:{HA2}"
             respdig = KD(HA1, noncebit)
         else:
-            # XXX handle auth-int.
+            # Do not reuse a previous nonce with an unsupported challenge.
+            state.last_nonce = ""
             return None
 
         state.last_nonce = nonce
@@ -244,8 +238,6 @@ class HTTPDigestAuth(AuthBase):
             base += f', opaque="{opaque}"'
         if algorithm:
             base += f', algorithm="{algorithm}"'
-        if entdig:
-            base += f', digest="{entdig}"'
         if qop:
             base += f', qop="auth", nc={ncvalue}, cnonce="{cnonce}"'
 
@@ -276,16 +268,21 @@ class HTTPDigestAuth(AuthBase):
             state.num_401_calls = 1
             return r
 
-        if state.pos is not None:
-            # Rewind the file position indicator of the body to where
-            # it was to resend the request.
-            r.request.body.seek(state.pos)
         s_auth = r.headers.get("www-authenticate", "")
 
         if "digest" in s_auth.lower() and state.num_401_calls < 2:  # type: ignore[operator]
-            state.num_401_calls += 1  # type: ignore[operator]
             pat = re.compile(r"digest ", flags=re.IGNORECASE)
             state.chal = parse_dict_header(pat.sub("", s_auth, count=1))
+            authorization = self.build_digest_header(r.request.method, r.request.url)
+            if authorization is None:
+                return r
+
+            state.num_401_calls += 1  # type: ignore[operator]
+            if state.pos is not None:
+                if iscoroutinefunction(r.request.body.seek):
+                    await r.request.body.seek(state.pos)
+                else:
+                    r.request.body.seek(state.pos)
 
             # Consume content and release the original connection
             # to allow our new request to reuse the same one.
@@ -295,7 +292,7 @@ class HTTPDigestAuth(AuthBase):
             extract_cookies_to_jar(prep._cookies, r.request, r.raw)
             prep.prepare_cookies(prep._cookies)
 
-            prep.headers["Authorization"] = self.build_digest_header(prep.method, prep.url)
+            prep.headers["Authorization"] = authorization
             _r = await r.connection.send(prep, **kwargs)
             _r.history.append(r)
             _r.request = prep
@@ -321,16 +318,18 @@ class HTTPDigestAuth(AuthBase):
             state.num_401_calls = 1
             return r
 
-        if state.pos is not None:
-            # Rewind the file position indicator of the body to where
-            # it was to resend the request.
-            r.request.body.seek(state.pos)
         s_auth = r.headers.get("www-authenticate", "")
 
         if "digest" in s_auth.lower() and state.num_401_calls < 2:  # type: ignore[operator]
-            state.num_401_calls += 1  # type: ignore[operator]
             pat = re.compile(r"digest ", flags=re.IGNORECASE)
             state.chal = parse_dict_header(pat.sub("", s_auth, count=1))
+            authorization = self.build_digest_header(r.request.method, r.request.url)
+            if authorization is None:
+                return r
+
+            state.num_401_calls += 1  # type: ignore[operator]
+            if state.pos is not None:
+                r.request.body.seek(state.pos)
 
             # Consume content and release the original connection
             # to allow our new request to reuse the same one.
@@ -340,7 +339,7 @@ class HTTPDigestAuth(AuthBase):
             extract_cookies_to_jar(prep._cookies, r.request, r.raw)
             prep.prepare_cookies(prep._cookies)
 
-            prep.headers["Authorization"] = self.build_digest_header(prep.method, prep.url)
+            prep.headers["Authorization"] = authorization
             _r = r.connection.send(prep, **kwargs)
             _r.history.append(r)
             _r.request = prep
