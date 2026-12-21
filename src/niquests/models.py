@@ -1974,7 +1974,7 @@ class AsyncResponse(Response):
                 self._content = None
             else:
                 try:
-                    if isinstance(self.raw, BaseAsyncHTTPResponse):
+                    if isinstance(self.raw, BaseAsyncHTTPResponse) or iscoroutinefunction(self.raw.read):
                         self._content = await self.raw.read(decode_content=True)  # type: ignore[arg-type]
                     else:
                         raise OSError

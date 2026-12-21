@@ -130,6 +130,16 @@ class _ASGIRawIO:
         return chunk
 
 
+class _ASGIStreamRawIO(_ASGIRawIO):
+    """Only streaming HTTP responses own a running ASGI application task."""
+
+    async def close(self) -> None:  # type: ignore[override]
+        complete = self._response_complete.is_set()
+        super().close()
+        if not complete:
+            await self._cancel_task()
+
+
 class AsyncServerGatewayInterface(AsyncBaseAdapter):
     """Adapter for making requests to ASGI applications directly."""
 
@@ -397,7 +407,7 @@ class AsyncServerGatewayInterface(AsyncBaseAdapter):
 
             headers_dict = HTTPHeaderDict((k.decode("latin-1"), v.decode("latin-1")) for k, v in response_headers)
 
-            raw_io = _ASGIRawIO(response_queue, response_complete, timeout)
+            raw_io = _ASGIStreamRawIO(response_queue, response_complete, timeout)
             raw_io.headers = headers_dict
             raw_io._task = task
 

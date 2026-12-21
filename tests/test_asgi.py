@@ -180,6 +180,25 @@ async def test_asgi_stream_response():
         assert payload["path"] == "/echo"
 
 
+@pytest.mark.asyncio
+async def test_asgi_close_unread_stream():
+    closed = asyncio.Event()
+
+    async def generate():
+        try:
+            yield b"first"
+            await asyncio.Event().wait()
+        finally:
+            closed.set()
+
+    async with AsyncSession(app=StreamingResponse(generate())) as s:
+        resp = await s.get("/", stream=True)
+        assert not closed.is_set()
+        await asyncio.wait_for(resp.close(), timeout=5)
+        assert closed.is_set()
+        await resp.close()
+
+
 def test_thread_asgi_basic():
     with Session(app=app) as s:
         resp = s.get("/hello", params={"foo": "bar", "channels": [0, 3]})
@@ -370,20 +389,25 @@ def test_thread_asgi_sse_send_forbidden():
 
 
 @pytest.mark.asyncio
-async def test_asgi_relative_redirect_not_followed():
+@pytest.mark.parametrize("stream", (True, False))
+async def test_asgi_relative_redirect_not_followed(stream):
     # Regression for jawah/niquests#406: a relative Location with an asgi://
     # base url used to raise MissingSchema even when allow_redirects=False.
     async with AsyncSession(app=app) as s:
-        resp = await s.get("/redirect-me", allow_redirects=False)
+        resp = await s.get("/redirect-me", allow_redirects=False, stream=stream)
         assert resp.status_code == 302
         assert resp.headers.get("location") == "/path/to/home"
+        assert resp.next.url == "asgi://default/path/to/home"
 
 
 @pytest.mark.asyncio
-async def test_asgi_relative_redirect_followed():
+@pytest.mark.parametrize("stream", (True, False))
+async def test_asgi_relative_redirect_followed(stream):
     async with AsyncSession(app=app) as s:
-        resp = await s.get("/redirect-me", allow_redirects=True)
+        resp = await s.get("/redirect-me", allow_redirects=True, stream=stream)
         assert resp.status_code == 200
-        assert resp.json()["message"] == "home"
+        body = await resp.json() if stream else resp.json()
+        assert body["message"] == "home"
         assert len(resp.history) == 1
+        assert resp.history[0].status_code == 302
         assert resp.url == "asgi://default/path/to/home"
