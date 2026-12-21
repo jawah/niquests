@@ -13,7 +13,7 @@ import re
 from collections.abc import MutableMapping
 from http import cookiejar as cookielib
 from http.client import parse_headers
-from http.cookies import Morsel
+from http.cookies import Morsel, SimpleCookie
 from io import StringIO
 from pathlib import Path
 from unittest import mock
@@ -538,11 +538,15 @@ class TestRequests:
             jar = s.cookies
             jar.set("token", "other", domain="example.test", path="/cookies")
 
+            assert jar.multiple_domains()
             assert sorted(jar.list_domains()) == sorted([domain, "example.test"])
             assert sorted(jar.list_paths()) == ["/", "/cookies"]
             assert jar.get_dict(domain=domain, path="/cookies") == {"token": "scoped"}
+            assert jar._find("token", domain=domain, path="/cookies") == "scoped"
 
             jar.set("token", None, domain=domain, path="/cookies")
+            with pytest.raises(KeyError):
+                jar._find("token", domain=domain, path="/cookies")
             assert jar.get("token", domain=domain, path="/cookies") is None
             assert jar.get("token", domain="example.test") == "other"
             assert s.get(httpbin("cookies")).json()["cookies"] == {"token": "root", "keep": "yes"}
@@ -550,6 +554,40 @@ class TestRequests:
             del jar["token"]
             assert "token" not in jar
             assert s.get(httpbin("cookies")).json()["cookies"] == {"keep": "yes"}
+
+    def test_cookie_update_from_simple_cookie(self, httpbin):
+        with niquests.Session() as s:
+            s.cookies.update(SimpleCookie("token=scoped; Path=/cookies"))
+            assert s.get(httpbin("cookies")).json()["cookies"] == {"token": "scoped"}
+            assert "Cookie" not in s.get(httpbin("headers")).json()["headers"]
+
+    def test_cookie_policy_request_headers(self, httpbin):
+        class Policy(cookielib.DefaultCookiePolicy):
+            def set_ok(self, cookie, request):
+                return (
+                    request.get_type() == "http"
+                    and request.host == urlparse(httpbin()).netloc
+                    and request.get_header("X-Accept-Cookies") == "yes"
+                    and super().set_ok(cookie, request)
+                )
+
+        with niquests.Session() as s:
+            s.cookies.set_policy(Policy())
+            s.get(httpbin("cookies/set?skip=1"), allow_redirects=False)
+            s.get(httpbin("cookies/set?keep=2"), headers={"X-Accept-Cookies": "yes"}, allow_redirects=False)
+            assert s.get(httpbin("cookies")).json()["cookies"] == {"keep": "2"}
+
+    def test_cookie_request_without_scheme(self):
+        request = niquests.cookies.MockRequest(niquests.Request("GET", "/cookies"))
+        assert request.get_type() is None
+
+    def test_invalid_cookie_arguments(self):
+        with pytest.raises(TypeError, match="unexpected keyword"):
+            niquests.cookies.create_cookie("token", "value", unknown=True)
+        with pytest.raises(ValueError, match="only merge into CookieJar"):
+            niquests.cookies.merge_cookies({}, {"token": "value"})
+        with pytest.raises(ValueError, match="undefined request"):
+            niquests.cookies.extract_cookies_to_jar(cookielib.CookieJar(), None, None)
 
     def test_cookie_quote_wrapped(self, httpbin):
         s = niquests.Session()
@@ -1803,6 +1841,7 @@ class TestRequests:
         jar.set(key, value, secure=secure, domain=domain, rest=rest)
 
         assert len(jar) == 1
+        assert not jar.multiple_domains()
         assert "some_cookie" in jar
 
         cookie = list(jar)[0]
