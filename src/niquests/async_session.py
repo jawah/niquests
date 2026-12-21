@@ -221,6 +221,9 @@ class AsyncSession(Session):
         self.resolver = create_async_resolver(resolver)
         #: Internal use, know whether we should/can close it on session close.
         self._own_resolver: bool = resolver != self.resolver
+        # Pass explicit settings to the adapters after URL options have been normalized.
+        if resolver is not None:
+            resolver = self.resolver
 
         #: global timeout configuration
         self.timeout = timeout

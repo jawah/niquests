@@ -1,24 +1,138 @@
 from __future__ import annotations
 
 import os
+import socket
 from unittest.mock import MagicMock, patch
+from urllib.parse import urlsplit
 
 import pytest
+from niquests.packages.urllib3.exceptions import InsecureRequestWarning
 
-from niquests import Session
+from niquests import AsyncSession, Session
 from niquests._compat import HAS_LEGACY_URLLIB3
 from niquests.exceptions import ConnectionError
 from niquests.utils import is_ipv4_address, is_ipv6_address
 
 if not HAS_LEGACY_URLLIB3:
-    from urllib3 import HttpVersion, ResolverDescription
+    from urllib3 import AsyncResolverDescription, HttpVersion, ResolverDescription
 else:
-    from urllib3_future import HttpVersion, ResolverDescription
+    from urllib3_future import AsyncResolverDescription, HttpVersion, ResolverDescription
 
 try:
     import qh3
 except ImportError:
     qh3 = None
+
+
+@pytest.fixture(scope="module")
+def doh_url():
+    from flask import Flask, request
+    from pytest_httpbin.serve import SecureServer
+
+    app = Flask(__name__)
+
+    @app.route("/resolve")
+    def resolve():
+        name = request.args["name"]
+        record = {"name": name, "type": int(request.args["type"])}
+        if name != "niquests.test":
+            return {"Status": 3, "Question": [record]}
+        answers = [{**record, "TTL": 60, "data": "127.0.0.1"}] if record["type"] == 1 else []
+        return {"Status": 0, "Question": [record], "Answer": answers}
+
+    with SecureServer(application=app) as server:
+        yield f"doh://127.0.0.1:{server.port}/resolve?verify=false"
+
+
+class TestResolvers:
+    @pytest.fixture(params=("empty", "urls", "description", "descriptions"))
+    def local_resolver(self, request, httpbin, monkeypatch):
+        monkeypatch.setenv("NIQUESTS_DNS_URL", "in-memory://default?hosts=other.test:127.0.0.1")
+        host = "localhost" if request.param == "empty" else "niquests.test"
+        url = f"http://{host}:{urlsplit(httpbin()).port}/headers"
+        memory = "in-memory://default?hosts=niquests.test:127.0.0.1"
+        system = "system://default?hosts=localhost"
+
+        def configure(description):
+            if request.param == "empty":
+                return []
+            if request.param == "urls":
+                return [system, memory]
+            if request.param == "description":
+                return description.from_url(memory)
+            return [description.from_url(system), description.from_url(memory)]
+
+        return url, configure
+
+    def test_local_resolver(self, local_resolver):
+        url, configure = local_resolver
+        with Session(resolver=configure(ResolverDescription), disable_ipv6=True) as s:
+            s.trust_env = False
+            r = s.get(url)
+            assert r.json()["headers"]["Host"] == urlsplit(url).netloc
+            assert r.conn_info.destination_address[0] == "127.0.0.1"
+
+    @pytest.mark.asyncio
+    async def test_async_local_resolver(self, local_resolver):
+        url, configure = local_resolver
+        async with AsyncSession(resolver=configure(AsyncResolverDescription), disable_ipv6=True) as s:
+            s.trust_env = False
+            r = await s.get(url)
+            assert r.json()["headers"]["Host"] == urlsplit(url).netloc
+            assert r.conn_info.destination_address[0] == "127.0.0.1"
+
+    @pytest.fixture(params=("environment", "mixed"))
+    def doh_resolver(self, request, doh_url, monkeypatch):
+        if request.param == "environment":
+            monkeypatch.setenv("NIQUESTS_DNS_URL", doh_url)
+            return lambda description: None
+        return lambda description: [
+            description.from_url("in-memory://default?hosts=other.test:127.0.0.1"),
+            "system://default?hosts=localhost",
+            doh_url,
+        ]
+
+    def test_dns_over_https(self, doh_resolver):
+        with Session(resolver=doh_resolver(ResolverDescription)) as s:
+            with pytest.warns(InsecureRequestWarning):
+                records = s.resolver.getaddrinfo("niquests.test", 443, socket.AF_INET, socket.SOCK_STREAM)
+            assert records[0][4] == ("127.0.0.1", 443)
+
+    @pytest.mark.asyncio
+    async def test_async_dns_over_https(self, doh_resolver):
+        async with AsyncSession(resolver=doh_resolver(AsyncResolverDescription)) as s:
+            with pytest.warns(InsecureRequestWarning):
+                records = await s.resolver.getaddrinfo("niquests.test", 443, socket.AF_INET, socket.SOCK_STREAM)
+            assert records[0][4] == ("127.0.0.1", 443)
+
+    @pytest.fixture(params=("url", "urls"))
+    def doh_origin(self, request, doh_url, httpbin):
+        resolver = doh_url if request.param == "url" else ["system://default?hosts=localhost", doh_url]
+        return f"http://niquests.test:{urlsplit(httpbin()).port}/headers", resolver
+
+    def test_request_over_doh(self, doh_origin):
+        url, resolver = doh_origin
+        with Session(resolver=resolver, disable_ipv6=True) as s:
+            s.trust_env = False
+            with pytest.warns(InsecureRequestWarning):
+                r = s.get(url)
+            assert r.json()["headers"]["Host"] == urlsplit(url).netloc
+            assert r.conn_info.destination_address[0] == "127.0.0.1"
+
+    @pytest.mark.asyncio
+    async def test_async_request_over_doh(self, doh_origin):
+        url, resolver = doh_origin
+        async with AsyncSession(resolver=resolver, disable_ipv6=True) as s:
+            s.trust_env = False
+            with pytest.warns(InsecureRequestWarning):
+                r = await s.get(url)
+            assert r.json()["headers"]["Host"] == urlsplit(url).netloc
+            assert r.conn_info.destination_address[0] == "127.0.0.1"
+
+    @pytest.mark.parametrize("session", (Session, AsyncSession))
+    def test_invalid_resolver(self, session):
+        with pytest.raises(ValueError, match="invalid resolver definition"):
+            session(resolver=42)
 
 
 class TestLiveStandardCase:
