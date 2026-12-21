@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import pytest
 
+import niquests
 from niquests._compat import HAS_LEGACY_URLLIB3
-from niquests.structures import CaseInsensitiveDict, LookupDict
+from niquests.structures import AsyncQuicSharedCache, CaseInsensitiveDict, LookupDict, QuicSharedCache, SharableLimitedDict
 
 if not HAS_LEGACY_URLLIB3:
     from urllib3 import HTTPHeaderDict
@@ -68,6 +69,59 @@ class TestCaseInsensitiveDict:
 
         for item in u.items():
             assert isinstance(item, tuple)
+
+    def test_numeric_headers(self, httpbin):
+        response = niquests.get(httpbin("headers"), headers={"X-Count": 0, "X-Rate": 1.5})
+        headers = response.json()["headers"]
+        assert headers["X-Count"] == "0"
+        assert headers["X-Rate"] == "1.5"
+
+    @pytest.mark.parametrize("first, second", [(b"one", "two"), ("one", b"two")])
+    def test_mixed_header_values(self, first, second):
+        raw = HTTPHeaderDict()
+        raw.add("X-Note", first)
+        raw.add("x-note", second)
+        headers = CaseInsensitiveDict(raw)
+        assert headers["X-NOTE"] == "one, two"
+        assert list(headers.items()) == [("X-Note", "one, two")]
+        assert headers == {"x-note": "one, two"}
+
+    def test_repeated_byte_values(self):
+        raw = HTTPHeaderDict()
+        raw.add("X-Note", b"one")
+        raw.add("X-Note", b"two")
+        headers = CaseInsensitiveDict(raw)
+        assert headers["X-Note"] == b"one, two"
+        assert dict(headers.lower_items()) == {"x-note": b"one, two"}
+
+
+def test_sharable_limited_dict():
+    cache = SharableLimitedDict(max_size=1)
+    cache["first"] = 1
+    assert dict(cache) == {"first": 1}
+    cache["second"] = 2
+    assert dict(cache) == {"second": 2}
+
+
+@pytest.mark.parametrize("cache_cls", [SharableLimitedDict, QuicSharedCache, AsyncQuicSharedCache])
+def test_update_full_cache(cache_cls):
+    cache = cache_cls(max_size=2)
+    first = ("first.example", 443)
+    second = ("second.example", 443)
+    cache[first] = first
+    cache[second] = second
+    cache[first] = ("first.example", 8443)
+    assert dict(cache) == {first: ("first.example", 8443), second: second}
+
+
+@pytest.mark.parametrize("cache_cls", [QuicSharedCache, AsyncQuicSharedCache])
+def test_quic_cache_eviction(cache_cls):
+    cache = cache_cls(max_size=1)
+    cache.add_domain("first.example")
+    cache.add_domain("second.example", alt_port=8443)
+    assert dict(cache) == {("second.example", 443): ("second.example", 8443)}
+    cache.add_domain("first.example")
+    assert dict(cache) == {("first.example", 443): ("first.example", 443)}
 
 
 class TestLookupDict:

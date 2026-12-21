@@ -31,7 +31,7 @@ class AsyncPyodideWebSocketExtension(AsyncWebSocketExtensionFromHTTP):
         self._proxies: list[typing.Any] = []
         self._ws: typing.Any = None
 
-    async def start(self, url: str) -> None:  # type: ignore[override]
+    async def start(self, url: str, timeout: float | None = None) -> None:  # type: ignore[override]
         """Open the WebSocket connection and wait until it's ready."""
         if JSWebSocket is None:  # Defensive: depends on JS runtime
             raise OSError(
@@ -45,8 +45,6 @@ class AsyncPyodideWebSocketExtension(AsyncWebSocketExtensionFromHTTP):
         self._ws = JSWebSocket.new(url)
         self._ws.binaryType = "arraybuffer"
 
-        # JS→Python callbacks: invoked by the browser event loop, not Python call
-        # frames, so coverage cannot trace into them.
         def _onopen(event: typing.Any) -> None:  # Defensive: JS callback
             if not open_future.done():
                 open_future.set_result(None)
@@ -64,7 +62,10 @@ class AsyncPyodideWebSocketExtension(AsyncWebSocketExtensionFromHTTP):
                 self._queue.put_nowait(bytes(data.to_py()))
 
         def _onclose(event: typing.Any) -> None:  # Defensive: JS callback
+            if not open_future.done():
+                open_future.set_exception(ConnectionError("WebSocket closed during handshake"))
             self._queue.put_nowait(None)
+            self._release_proxies()
 
         for name, fn in [
             ("onopen", _onopen),
@@ -76,7 +77,11 @@ class AsyncPyodideWebSocketExtension(AsyncWebSocketExtensionFromHTTP):
             self._proxies.append(proxy)
             setattr(self._ws, name, proxy)
 
-        await open_future
+        try:
+            await asyncio.wait_for(open_future, timeout)
+        except BaseException:
+            await self.close()
+            raise
 
     @property
     def closed(self) -> bool:
@@ -117,12 +122,19 @@ class AsyncPyodideWebSocketExtension(AsyncWebSocketExtensionFromHTTP):
             return
 
         self._closed = True
+        # A pending reader can no longer be woken by onclose once detached.
+        self._queue.put_nowait(None)
+        self._release_proxies()
 
         try:
             self._ws.close()
         except Exception:  # Defensive: suppress JS errors on teardown
             pass
 
+    def _release_proxies(self) -> None:
+        # Detach listeners before destroying the Python callbacks they reference.
+        if self._proxies:
+            self._ws.onopen = self._ws.onerror = self._ws.onmessage = self._ws.onclose = None
         for proxy in self._proxies:
             try:
                 proxy.destroy()

@@ -169,4 +169,4 @@ filterwarnings = [
 ]
 
 [tool.codespell]
-ignore-words-list = "fo,wit"
+ignore-words-list = "fo,wit,caf,woth"

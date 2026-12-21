@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pickle
+
 import niquests
 from niquests.adapters import HTTPAdapter
 from niquests.extensions.wasi import _capabilities as capabilities
@@ -14,7 +16,14 @@ def test_capabilities_and_adapter_selection():
     assert not capabilities.HAS_WASI_P1_SOCKETS
     assert not capabilities.HAS_WASI_P2_HTTP
     assert capabilities.HAS_WASI_TLS_SUPPORT
-    assert isinstance(niquests.Session(resolver=RESOLVER).get_adapter(HTTPS_URL), HTTPAdapter)
+    with niquests.Session(resolver=RESOLVER, verify=ROOT_CA) as session:
+        assert isinstance(session.get_adapter(HTTPS_URL), HTTPAdapter)
+        data = pickle.dumps(session)
+    with pickle.loads(data) as restored:
+        assert isinstance(restored.get_adapter(HTTPS_URL), HTTPAdapter)
+        response = restored.get("https://localhost:4443/get")
+        assert response.status_code == 200
+        assert response.raw.version == 20
 
 
 def test_https_http2_and_pooling_path():

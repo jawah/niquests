@@ -1,16 +1,18 @@
 from __future__ import annotations
 
 import copy
+import gzip
 import os
 import tarfile
 import urllib.parse
-from collections import deque
+from collections import OrderedDict, deque
 from http import cookiejar
 from io import BytesIO, StringIO
 from unittest import mock
 
 import pytest
 
+import niquests
 from niquests.cookies import RequestsCookieJar
 from niquests.exceptions import MissingSchema
 from niquests.structures import CaseInsensitiveDict
@@ -19,20 +21,27 @@ from niquests.utils import (
     _parse_content_type_header,
     add_dict_to_cookiejar,
     address_in_network,
+    atomic_open,
     compare_ipv6,
+    dict_from_cookiejar,
     dotted_netmask,
+    from_key_val_list,
     get_auth_from_url,
     get_encoding_from_headers,
     get_environ_proxies,
+    get_netrc_auth,
     getproxies,
     getproxies_environment,
     guess_filename,
     guess_json_utf,
+    is_crl_capable,
     is_ipv4_address,
+    is_ocsp_capable,
     is_valid_cidr,
     iter_slices,
     parse_dict_header,
     parse_header_links,
+    parse_list_header,
     parse_scheme,
     prepend_scheme_if_needed,
     requote_uri,
@@ -44,6 +53,7 @@ from niquests.utils import (
     unquote_header_value,
     unquote_unreserved,
     urldefragauth,
+    urljoin_safe,
 )
 
 
@@ -144,9 +154,53 @@ class TestSuperLen:
             file_data = f.read()
         assert length == len(file_data)
 
+    @pytest.mark.parametrize("mode", ("rb", "rt"))
+    def test_super_len_does_not_consume_gzip(self, mode):
+        compressed = BytesIO(gzip.compress(b"payload"))
+        with gzip.open(compressed, mode) as fp:
+            assert super_len(fp) == 0
+            assert compressed.tell() == 0
+
     def test_super_len_with_no_matches(self):
         """Ensure that objects without any length methods default to 0"""
         assert super_len(object()) == 0
+
+
+def test_atomic_open(tmp_path):
+    target = tmp_path / "data"
+    target.write_bytes(b"old")
+    with atomic_open(target) as f:
+        f.write(b"new")
+        f.flush()
+        assert target.read_bytes() == b"old"
+    assert target.read_bytes() == b"new"
+    assert list(tmp_path.iterdir()) == [target]
+
+
+def test_atomic_open_failed_write(tmp_path):
+    target = tmp_path / "data"
+    target.write_bytes(b"old")
+    with pytest.raises(TypeError):
+        with atomic_open(target) as f:
+            f.write(b"partial")
+            f.write("not bytes")
+    assert target.read_bytes() == b"old"
+    assert list(tmp_path.iterdir()) == [target]
+
+
+class TestFromKeyValList:
+    @pytest.mark.parametrize("value", ([("b", 1), ("a", 2)], (("b", 1), ("a", 2)), {"b": 1, "a": 2}))
+    def test_valid(self, value):
+        result = from_key_val_list(value)
+        assert isinstance(result, OrderedDict)
+        assert to_key_val_list(result) == [("b", 1), ("a", 2)]
+
+    def test_none(self):
+        assert from_key_val_list(None) is None
+
+    def test_invalid(self):
+        with pytest.raises(ValueError):
+            from_key_val_list("string")
 
 
 class TestToKeyValList:
@@ -161,9 +215,10 @@ class TestToKeyValList:
     def test_valid(self, value, expected):
         assert to_key_val_list(value) == expected
 
-    def test_invalid(self):
+    @pytest.mark.parametrize("value", ("string", None))
+    def test_invalid(self, value):
         with pytest.raises(ValueError):
-            to_key_val_list("string")
+            to_key_val_list(value)
 
 
 class TestUnquoteHeaderValue:
@@ -184,16 +239,54 @@ class TestUnquoteHeaderValue:
         assert unquote_header_value('"\\\\Comp\\Res"', True) == "\\\\Comp\\Res"
 
 
+@pytest.fixture
+def netrc_file(tmp_path, monkeypatch):
+    path = tmp_path / ".netrc"
+    monkeypatch.setenv("NETRC", str(path))
+    get_netrc_auth.cache_clear()
+    yield path
+    get_netrc_auth.cache_clear()
+
+
+def test_get_netrc_auth_without_credentials(netrc_file):
+    netrc_file.write_text("machine example.org password secret\n")
+    assert get_netrc_auth(None) is None
+    assert get_netrc_auth("file:///example") is None
+    assert get_netrc_auth("https://example.org") is None
+
+
+def test_get_netrc_auth_invalid_file(netrc_file):
+    netrc_file.write_text("machine example.org invalid\n")
+    assert get_netrc_auth("https://example.org") is None
+    with pytest.raises(ValueError, match="Syntax error in netrc file"):
+        get_netrc_auth("https://example.org", raise_errors=True)
+
+
+def test_get_netrc_auth_unreadable_file(netrc_file):
+    netrc_file.mkdir()
+    assert get_netrc_auth("https://example.org") is None
+    with pytest.raises(OSError, match="Problem accessing or reading the netrc file") as caught:
+        get_netrc_auth("https://example.org", raise_errors=True)
+    assert isinstance(caught.value.__cause__, OSError)
+
+
+@pytest.fixture
+def clean_cache_proxies():
+    getproxies.cache_clear()
+    getproxies_environment.cache_clear()
+    yield
+    getproxies.cache_clear()
+    getproxies_environment.cache_clear()
+
+
 class TestGetEnvironProxies:
     """Ensures that IP addresses are correctly matches with ranges
     in no_proxy variable.
     """
 
     @pytest.fixture(autouse=True, params=["no_proxy", "NO_PROXY"])
-    def no_proxy(self, request, monkeypatch):
+    def no_proxy(self, request, monkeypatch, clean_cache_proxies):
         monkeypatch.setenv(request.param, "192.168.0.0/24,127.0.0.1,localhost.localdomain,172.16.1.1")
-        getproxies.cache_clear()
-        getproxies_environment.cache_clear()
 
     @pytest.mark.parametrize(
         "url",
@@ -333,6 +426,9 @@ ENCODED_PASSWORD = urllib.parse.quote(PASSWORD, "")
             ("user", "pass pass"),
         ),
         ("http://user:pass pass@complex.url.com/path?query=yes", ("user", "pass pass")),
+        ("https://user:pass:word@example.test", ("user", "pass:word")),
+        ("https://user:%ZZ@example.test", ("user", "%ZZ")),
+        ("https://user:%FF@example.test", ("user", "\ufffd")),
         (
             "http://user%25user:pass@complex.url.com/path?query=yes",
             ("user%user", "pass"),
@@ -421,6 +517,10 @@ mixed_proxies = {
         ("hTTp://u:p@Other.Host/path", "http://http.proxy", http_proxies),
         ("hTTp:///path", "http://http.proxy", http_proxies),
         ("hTTps://Other.Host", None, http_proxies),
+        ("psse://some.host/events", "http://some.host.proxy", http_proxies),
+        ("psse+native://other.host/events", "http://http.proxy", http_proxies),
+        ("psse://some.host/events", "socks5://http.proxy", mixed_proxies),
+        ("sse://some.host/events", "http://specific", {"https": "http://default", "https://some.host": "http://specific"}),
         ("file:///etc/motd", None, http_proxies),
         ("hTTp://u:p@Some.Host/path", "socks5://some.host.proxy", all_proxies),
         ("hTTp://u:p@Other.Host/path", "socks5://http.proxy", all_proxies),
@@ -438,6 +538,17 @@ mixed_proxies = {
 def test_select_proxies(url, expected, proxies):
     """Make sure we can select per-host proxies correctly."""
     assert select_proxy(url, proxies) == expected
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    (
+        ('token, "two, words", token', ["token", "two, words", "token"]),
+        (r'"say \"hello\"", "", Token', ['say "hello"', "", "Token"]),
+    ),
+)
+def test_parse_list_header(value, expected):
+    assert parse_list_header(value) == expected
 
 
 @pytest.mark.parametrize(
@@ -624,7 +735,7 @@ def test_urldefragauth(url, expected):
         ("http://[1:2:3:9::2]/", False),
     ),
 )
-def test_should_bypass_proxies(url, expected, monkeypatch):
+def test_should_bypass_proxies(url, expected, monkeypatch, clean_cache_proxies):
     """Tests for function should_bypass_proxies to check if proxy
     can be bypassed or not
     """
@@ -674,8 +785,7 @@ def test_add_dict_to_cookiejar(cookiejar):
     """
     cookiedict = {"test": "cookies", "good": "cookies"}
     cj = add_dict_to_cookiejar(cookiejar, cookiedict)
-    cookies = {cookie.name: cookie.value for cookie in cj}
-    assert cookiedict == cookies
+    assert dict_from_cookiejar(cj) == cookiedict
 
 
 @pytest.mark.parametrize(
@@ -724,7 +834,7 @@ def test_should_bypass_proxies_no_proxy(url, expected, monkeypatch):
         ("http://192.168.0.10/", False, "192.168.0.1"),
     ),
 )
-def test_should_bypass_proxies_win_registry(url, expected, override, monkeypatch):
+def test_should_bypass_proxies_win_registry(url, expected, override, monkeypatch, clean_cache_proxies):
     """Tests for function should_bypass_proxies to check if proxy
     can be bypassed or not with Windows registry settings
     """
@@ -758,13 +868,12 @@ def test_should_bypass_proxies_win_registry(url, expected, override, monkeypatch
     monkeypatch.setenv("NO_PROXY", "")
     monkeypatch.setattr(winreg, "OpenKey", OpenKey)
     monkeypatch.setattr(winreg, "QueryValueEx", QueryValueEx)
-    getproxies.cache_clear()
-    getproxies_environment.cache_clear()
     assert should_bypass_proxies(url, None) == expected
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Test only on Windows")
-def test_should_bypass_proxies_win_registry_bad_values(monkeypatch):
+@pytest.mark.parametrize("proxy_enable", ["", ["1"]], ids=["empty-string", "multi-string"])
+def test_should_bypass_proxies_win_registry_bad_values(proxy_enable, monkeypatch, clean_cache_proxies):
     """Tests for function should_bypass_proxies to check if proxy
     can be bypassed or not with Windows invalid registry settings.
     """
@@ -782,19 +891,17 @@ def test_should_bypass_proxies_win_registry_bad_values(monkeypatch):
     def QueryValueEx(key, value_name):
         if key is ie_settings:
             if value_name == "ProxyEnable":
-                # Invalid response; Should be an int or int-y value
-                return [""]
+                # Neither an empty REG_SZ nor a REG_MULTI_SZ is a valid enable flag.
+                return [proxy_enable]
             elif value_name == "ProxyOverride":
                 return ["192.168.*;127.0.0.1;localhost.localdomain;172.16.1.1"]
 
-    monkeypatch.setenv("http_proxy", "")
-    monkeypatch.setenv("https_proxy", "")
-    monkeypatch.setenv("no_proxy", "")
-    monkeypatch.setenv("NO_PROXY", "")
+    # Environment proxies take precedence over the registry.
+    for name in list(os.environ):
+        if name.lower().endswith("_proxy"):
+            monkeypatch.delenv(name)
     monkeypatch.setattr(winreg, "OpenKey", OpenKey)
     monkeypatch.setattr(winreg, "QueryValueEx", QueryValueEx)
-    getproxies.cache_clear()
-    getproxies_environment.cache_clear()
     assert should_bypass_proxies("http://172.16.1.1/", None) is False
 
 
@@ -889,7 +996,31 @@ def test_extract_scheme(url, expected):
         assert scheme == expected
 
 
+@pytest.mark.parametrize(
+    "target, expected",
+    (
+        ("../events", "asgi://default/events"),
+        ("//other/events", "asgi://other/events"),
+        ("https://other/events", "https://other/events"),
+        ("HTTPS://default/events?q=1#data", "HTTPS://default/events?q=1#data"),
+        ("mailto:user@example.org", "mailto:user@example.org"),
+    ),
+)
+def test_urljoin_safe(target, expected):
+    assert urljoin_safe("asgi://default/api/", target) == expected
+
+
+def test_plain_http_has_no_revocation_endpoints(httpbin):
+    r = niquests.get(httpbin("get"))
+    assert r.conn_info is not None
+    assert not is_ocsp_capable(r.conn_info)
+    assert not is_crl_capable(r.conn_info)
+
+
 class TestGuessJSONUTF:
+    def test_invalid_encoding(self):
+        assert guess_json_utf(b'{"name": "\xff"}') is None
+
     @pytest.mark.parametrize(
         "encoding",
         (

@@ -47,7 +47,7 @@ from .extensions.sgi import WebServerGatewayInterface
 from .extensions.sgi._async import ThreadAsyncServerGatewayInterface
 from .extensions.tls import TLSConfiguration
 from .extensions.unixsocket import UnixAdapter
-from .hooks import HOOKS, default_hooks, dispatch_hook
+from .hooks import HOOKS, _dispatch_response_hook, default_hooks, dispatch_hook
 
 # formerly defined here, reexposed here for backward compatibility
 from .models import (  # noqa: F401
@@ -391,6 +391,9 @@ class Session:
         self.resolver = create_resolver(resolver)
         #: Internal use, know whether we should/can close it on session close.
         self._own_resolver: bool = resolver != self.resolver
+        # Pass explicit settings to the adapters after URL options have been normalized.
+        if resolver is not None:
+            resolver = self.resolver
 
         #: global timeout configuration
         self.timeout = timeout
@@ -605,7 +608,7 @@ class Session:
                 ),
             )
         if app is not None:
-            if hasattr(app, "__call__") and iscoroutinefunction(app.__call__):
+            if iscoroutinefunction(app) or (hasattr(app, "__call__") and iscoroutinefunction(app.__call__)):
                 adapter = ThreadAsyncServerGatewayInterface(
                     app=app,  # type: ignore[arg-type]
                     max_retries=retries,
@@ -644,14 +647,29 @@ class Session:
         :param request: :class:`Request` instance to prepare with this
             session's settings.
         """
-        cookies = request.cookies or {}
+        # With no cookies, let PreparedRequest create its own empty jar.
+        merged_cookies = None
+        if (
+            request.cookies is not None
+            or type(self.cookies) is not RequestsCookieJar
+            or next(iter(self.cookies), None) is not None
+        ):
+            merged_cookies = merge_cookies(RequestsCookieJar(), self.cookies)
+            if request.cookies:
+                cookies = request.cookies
+                if not isinstance(cookies, cookielib.CookieJar):
+                    cookies = cookiejar_from_dict(cookies)
+                merge_cookies(merged_cookies, cookies)
 
-        # Bootstrap CookieJar.
-        if not isinstance(cookies, cookielib.CookieJar):
-            cookies = cookiejar_from_dict(cookies)
-
-        # Merge with session cookies
-        merged_cookies = merge_cookies(merge_cookies(RequestsCookieJar(), self.cookies), cookies)
+        # PreparedRequest already owns a fresh list for each hook event.
+        hooks = None
+        if (
+            type(request.hooks) is not dict
+            or type(self.hooks) is not dict
+            or any(request.hooks.values())
+            or any(self.hooks.values())
+        ):
+            hooks = merge_hooks(request.hooks, self.hooks)
 
         # Set environment's basic authentication if not explicitly set.
         auth = request.auth
@@ -676,7 +694,7 @@ class Session:
             params=merge_setting(request.params, self.params),
             auth=merge_setting(auth, self.auth),
             cookies=merged_cookies,
-            hooks=merge_hooks(request.hooks, self.hooks),
+            hooks=hooks,
             base_url=self.base_url,
             override_scheme=request.override_scheme,
         )
@@ -745,7 +763,7 @@ class Session:
         :param override_scheme: (optional) Override the scheme of the final URL just before picking
             the adapter. Only applied when a ``base_url`` is set on the Session. Useful to target a
             different scheme (e.g. ``sse`` or ``ws``/``wss``, optionally with an implementation suffix
-            like ``sse+unix``) than the one carried by ``base_url`` without retyping the full URL.
+            like ``psse+unix``) than the one carried by ``base_url`` without retyping the full URL.
         """
         # Kept for BC-purposes. One may use lowercase http verb.
         if method.isupper() is False:
@@ -1538,7 +1556,10 @@ class Session:
                     UserWarning,
                 )
             self.close()
-            self.resolver = self.resolver.recycle()
+            resolver = self.resolver.recycle()
+            if resolver is not self.resolver:
+                self.resolver = resolver
+                self._own_resolver = True
             self.mount(
                 "https://",
                 HTTPAdapter(
@@ -1612,8 +1633,16 @@ class Session:
         try:
             # Send the request
             r = adapter.send(request, **kwargs)
-        except TypeError:
-            if "requests." in str(type(adapter)):
+        except TypeError as exc:
+            # Only retry a rejected keyword. Once send() has run, the server may
+            # already have received the request, even if a hook raised TypeError.
+            if (
+                exc.__traceback__ is None
+                or exc.__traceback__.tb_next is not None
+                or "unexpected keyword argument" not in str(exc)
+            ):
+                raise
+            if any(cls.__module__ == "requests.adapters" for cls in type(adapter).__mro__):
                 # this is required because some people may do an incomplete migration.
                 # this will hint them appropriately.
                 raise TypeError(
@@ -1638,7 +1667,7 @@ class Session:
         request.conn_info = _deepcopy_ci(request.conn_info)
 
         # We are leveraging a multiplexed connection
-        if hasattr(r, "lazy") and r.lazy is True:
+        if getattr(r, "lazy", False) is True:
             r._resolve_redirect = lambda x, y: next(
                 self.resolve_redirects(x, y, yield_requests=True, **kwargs),  # type: ignore
                 None,
@@ -1670,7 +1699,7 @@ class Session:
         r.elapsed = timedelta(seconds=elapsed)
 
         # Response manipulation hooks
-        r = dispatch_hook("response", hooks, r, **kwargs)  # type: ignore[arg-type]
+        r = _dispatch_response_hook(hooks, r, kwargs)  # type: ignore[arg-type]
 
         # Persist cookies
         if self.allow_incoming_cookies:
@@ -2037,9 +2066,11 @@ class Session:
     ) -> typing.Generator[Response | PreparedRequest, None, None]:
         """Receives a Response. Returns a generator of Responses or Requests."""
 
-        hist = []  # keep track of history
-
         url = self.get_redirect_target(resp)
+        if not url:
+            return
+
+        hist = []  # keep track of history
         previous_fragment = urlparse(req.url).fragment
         while url:
             prepared_request = req.copy()
@@ -2088,10 +2119,6 @@ class Session:
                 assert isinstance(url, str), f"urljoin produced {type(url)} instead of str"
             else:
                 url = requote_uri(url)
-
-            # this shouldn't happen, but kept in extreme case of being nice with BC.
-            if isinstance(url, bytes):
-                url = url.decode("utf-8")
 
             prepared_request.url = url
             assert prepared_request.headers is not None
@@ -2160,7 +2187,7 @@ class Session:
                 # If the initial request was intended to be lazy but didn't meet required criteria
                 # e.g. Setting multiplexed=True, requesting HTTP/1.1 only capable and getting redirected
                 # to an HTTP/2+ endpoint.
-                if hasattr(resp, "lazy") and resp.lazy:
+                if getattr(resp, "lazy", False):
                     resp.status_code
 
                 if self.allow_incoming_cookies:

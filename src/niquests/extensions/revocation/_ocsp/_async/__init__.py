@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 import asyncio
-import datetime
-import ssl
 import typing
 import warnings
+from collections import deque
 from contextlib import asynccontextmanager
 from random import randint
+from time import monotonic, time
 
 from qh3._hazmat import (
     Certificate,
@@ -25,7 +25,13 @@ from .....packages.urllib3.exceptions import SecurityWarning
 from .....typing import ProxyType
 from .....utils import is_cancelled_error_root_cause, is_private_ip
 from .. import (
+    _ocsp_cache_deadline,
+    _ocsp_eviction_key,
+    _ocsp_mean_interval,
+    _parse_issuer,
     _parse_x509_der_cached,
+    _record_ocsp_lookup,
+    _response_expired,
     _str_fingerprint_of,
     readable_revocation_reason,
 )
@@ -37,9 +43,10 @@ class InMemoryRevocationStatus:
         self._store: dict[str, OCSPResponse] = {}
         self._semaphores: dict[str, asyncio.Semaphore] = {}
         self._issuers_map: dict[str, Certificate] = {}
-        self._timings: list[datetime.datetime] = []
+        self._unknown_until: dict[str, float] = {}
+        self._timings: deque[float] = deque(maxlen=10)
         self._failure_count: int = 0
-        self.hold: bool = False
+        self._hold_until = 0.0
 
     @staticmethod
     def support_pickle() -> bool:
@@ -52,18 +59,20 @@ class InMemoryRevocationStatus:
             "_store": {k: v.serialize() for k, v in self._store.items()},
             "_issuers_map": {k: v.serialize() for k, v in self._issuers_map.items()},
             "_failure_count": self._failure_count,
+            "_unknown_until": self._unknown_until.copy(),
         }
 
     def __setstate__(self, state: dict[str, typing.Any]) -> None:
         if "_store" not in state or "_issuers_map" not in state or "_max_size" not in state:
             raise OSError("unrecoverable state for InMemoryRevocationStatus")
 
-        self.hold = False
-        self._timings = []
+        self._hold_until = 0.0
+        self._timings = deque(maxlen=10)
 
         self._max_size = state["_max_size"]
         self._failure_count = state["_failure_count"] if "_failure_count" in state else 0
 
+        self._unknown_until = state.get("_unknown_until", {})
         self._store = {}
         self._semaphores = {}
 
@@ -108,18 +117,12 @@ class InMemoryRevocationStatus:
         finally:
             self._semaphores[fingerprint].release()
 
-    def rate(self):
-        previous_dt: datetime.datetime | None = None
-        delays: list[float] = []
+    def rate(self) -> float:
+        return _ocsp_mean_interval(self._timings)
 
-        for dt in self._timings:
-            if previous_dt is None:
-                previous_dt = dt
-                continue
-            delays.append((dt - previous_dt).total_seconds())
-            previous_dt = dt
-
-        return sum(delays) / len(delays) if delays else 0.0
+    @property
+    def hold(self) -> bool:
+        return monotonic() < self._hold_until
 
     def check(self, peer_certificate: Certificate) -> OCSPResponse | None:
         fingerprint: str = _str_fingerprint_of(peer_certificate)
@@ -129,11 +132,11 @@ class InMemoryRevocationStatus:
 
         cached_response = self._store[fingerprint]
 
-        if cached_response.certificate_status == OCSPCertStatus.GOOD:
-            if cached_response.next_update and datetime.datetime.now().timestamp() >= cached_response.next_update:
-                del self._store[fingerprint]
-                return None
-            return cached_response
+        # Old pickles have no receipt time, so refresh UNKNOWN on first use.
+        if time() >= _ocsp_cache_deadline(cached_response, self._unknown_until.get(fingerprint, 0)):
+            del self._store[fingerprint]
+            self._unknown_until.pop(fingerprint, None)
+            return None
 
         return cached_response
 
@@ -143,42 +146,22 @@ class InMemoryRevocationStatus:
         issuer_certificate: Certificate,
         ocsp_response: OCSPResponse,
     ) -> None:
-        if len(self._store) >= self._max_size:
-            tbd_key: str | None = None
-            closest_next_update: int | None = None
-
-            for k in self._store:
-                if self._store[k].response_status != OCSPResponseStatus.SUCCESSFUL:
-                    tbd_key = k
-                    break
-
-                if self._store[k].certificate_status != OCSPCertStatus.REVOKED:
-                    if closest_next_update is None:
-                        closest_next_update = self._store[k].next_update
-                        tbd_key = k
-                        continue
-                    if self._store[k].next_update > closest_next_update:  # type: ignore
-                        closest_next_update = self._store[k].next_update
-                        tbd_key = k
-
-            if tbd_key:
-                del self._store[tbd_key]
-                del self._issuers_map[tbd_key]
-            else:
-                first_key = list(self._store.keys())[0]
-                del self._store[first_key]
-                del self._issuers_map[first_key]
-
-        peer_fingerprint: str = _str_fingerprint_of(peer_certificate)
+        peer_fingerprint = _str_fingerprint_of(peer_certificate)
+        if peer_fingerprint not in self._store and len(self._store) >= self._max_size:
+            key = _ocsp_eviction_key(self._store, self._unknown_until)
+            del self._store[key]
+            del self._issuers_map[key]
+            self._unknown_until.pop(key, None)
 
         self._store[peer_fingerprint] = ocsp_response
+        if ocsp_response.certificate_status == OCSPCertStatus.UNKNOWN:
+            self._unknown_until[peer_fingerprint] = time() + 3600
+        else:
+            self._unknown_until.pop(peer_fingerprint, None)
         self._issuers_map[peer_fingerprint] = issuer_certificate
         self._failure_count = 0
 
-        self._timings.append(datetime.datetime.now())
-
-        if len(self._timings) >= self._max_size:
-            self._timings.pop(0)
+        self._hold_until = _record_ocsp_lookup(self._timings, self._hold_until)
 
 
 async def verify(
@@ -246,20 +229,6 @@ async def verify(
         return
 
     async with cache.lock(peer_certificate):
-        # this feature, by default, is reserved for a reasonable usage.
-        if not strict:
-            if cache.failure_count >= 4:
-                return
-
-            mean_rate_sec = cache.rate()
-            cache_count = len(cache)
-
-            if cache_count >= 10 and mean_rate_sec <= 1.0:
-                cache.hold = True
-
-            if cache.hold:
-                return
-
         # some corporate environment
         # have invalid OCSP implementation
         # they use a cert that IS NOT in the chain
@@ -305,6 +274,10 @@ async def verify(
 
             return
 
+        # Limit new downloads only after checking for a cached revocation.
+        if not strict and (cache.failure_count >= 4 or cache.hold):
+            return
+
         from .....async_session import AsyncSession
 
         async with AsyncSession(resolver=resolver, happy_eyeballs=happy_eyeballs) as session:
@@ -333,22 +306,13 @@ async def verify(
                         raw_intermediary_response = await session.get(hint_ca_issuers[0])
                     except RequestException as e:
                         if is_cancelled_error_root_cause(e):
-                            return
-                    except asyncio.CancelledError:  # don't raise any error or warnings!
-                        return
+                            raise asyncio.CancelledError from e
                     else:
                         if raw_intermediary_response.status_code and 300 > raw_intermediary_response.status_code >= 200:
                             raw_intermediary_content = raw_intermediary_response.content
 
                             if raw_intermediary_content is not None:
-                                # binary DER
-                                if b"-----BEGIN CERTIFICATE-----" not in raw_intermediary_content:
-                                    issuer_certificate = Certificate(raw_intermediary_content)
-                                # b64 PEM
-                                elif b"-----BEGIN CERTIFICATE-----" in raw_intermediary_content:
-                                    issuer_certificate = Certificate(
-                                        ssl.PEM_cert_to_DER_cert(raw_intermediary_content.decode())
-                                    )
+                                issuer_certificate = _parse_issuer(raw_intermediary_content)
 
                 # Well! We're out of luck. No further should we go.
                 if issuer_certificate is None:
@@ -363,8 +327,6 @@ async def verify(
                             SecurityWarning,
                         )
                     return
-
-                conn_info.issuer_certificate_der = issuer_certificate.public_bytes()
             else:
                 issuer_certificate = Certificate(conn_info.issuer_certificate_der)
 
@@ -382,6 +344,9 @@ async def verify(
                     )
                 return
 
+            if conn_info.issuer_certificate_der is None:
+                conn_info.issuer_certificate_der = issuer_certificate.public_bytes()
+
             try:
                 ocsp_http_response = await session.post(
                     endpoints[randint(0, len(endpoints) - 1)],
@@ -391,7 +356,7 @@ async def verify(
                 )
             except RequestException as e:
                 if is_cancelled_error_root_cause(e):
-                    return
+                    raise asyncio.CancelledError from e
                 cache.incr_failure()
                 if strict:
                     warnings.warn(
@@ -403,12 +368,10 @@ async def verify(
                         SecurityWarning,
                     )
                 return
-            except asyncio.CancelledError:  # don't raise any error or warnings!
-                return
 
             if ocsp_http_response.status_code and 300 > ocsp_http_response.status_code >= 200:
                 if ocsp_http_response.content is None:
-                    return
+                    return  # Defensive: an empty HTTP success has a bytes body, even for 204.
 
                 try:
                     ocsp_resp = OCSPResponse(ocsp_http_response.content)
@@ -433,17 +396,13 @@ async def verify(
                                 "because the OCSP response received has been tampered. "
                                 "You could be targeted by a MITM attack."
                             )
-                    except ValueError:
+                    except (ValueError, CryptoError):
                         if strict:
-                            warnings.warn(
-                                (
-                                    f"Unable to insure that the remote peer ({r.url}) has a currently "
-                                    "valid certificate via OCSP. You are seeing this warning due to "
-                                    "enabling strict mode for OCSP / Revocation check. "
-                                    "Reason: The X509 OCSP response is signed using an unsupported algorithm."
-                                ),
-                                SecurityWarning,
-                            )
+                            warnings.warn(f"Unable to verify the response signature via OCSP for {r.url}.", SecurityWarning)
+                        return
+
+                if _response_expired(ocsp_resp.next_update, r.url, "OCSP", strict):
+                    return
 
                 cache.save(peer_certificate, issuer_certificate, ocsp_resp)
 

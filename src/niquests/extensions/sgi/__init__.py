@@ -4,7 +4,9 @@ import typing
 
 from ..._constant import DEFAULT_RETRIES
 from ...adapters import BaseAdapter
+from ...cookies import extract_cookies_to_jar
 from ...models import PreparedRequest, Response
+from ...packages.urllib3._collections import HTTPHeaderDict
 from ...packages.urllib3.exceptions import MaxRetryError
 from ...packages.urllib3.response import BytesQueueBuffer
 from ...packages.urllib3.response import HTTPResponse as BaseHTTPResponse
@@ -21,7 +23,7 @@ from io import BytesIO
 class _WSGIRawIO:
     """File-like wrapper around a WSGI response iterator for streaming."""
 
-    def __init__(self, generator: typing.Generator[bytes, None, None], headers: list[tuple[str, str]]) -> None:
+    def __init__(self, generator: typing.Generator[bytes, None, None], headers: HTTPHeaderDict) -> None:
         self._generator = generator
         self._buffer = BytesQueueBuffer()
         self._closed = False
@@ -161,6 +163,47 @@ class WebServerGatewayInterface(BaseAdapter):
 
             return response
 
+    def _run_app(self, environ: dict) -> tuple[int, HTTPHeaderDict, typing.Generator[bytes, None, None]]:
+        status_code = None
+        response_headers: list[tuple[str, str]] = []
+
+        def start_response(status: str, headers: list[tuple[str, str]], exc_info=None):
+            nonlocal status_code, response_headers
+            status_code = int(status.split(" ", 1)[0])
+            response_headers = headers
+
+        result = self.app(environ, start_response)
+
+        def generate():
+            try:
+                # A generator can defer start_response until it yields its first bytes.
+                iterator = iter(result)
+                first = None
+                while status_code is None:
+                    first = next(iterator, None)
+                    if first is None or first:
+                        break
+
+                # Pause with headers ready and the cleanup handler active, even
+                # if the caller closes the response without reading the body.
+                yield b""
+                if first:
+                    yield first
+                for chunk in iterator:
+                    if chunk:
+                        yield chunk
+            finally:
+                if hasattr(result, "close"):
+                    result.close()
+
+        body = generate()
+        next(body)
+        if status_code is None:
+            body.close()
+            raise RuntimeError("WSGI app did not call start_response")
+
+        return status_code, HTTPHeaderDict(response_headers), body
+
     def _do_send_sse(self, request: PreparedRequest) -> Response:
         """Handle SSE requests by wrapping the WSGI response with SSE parsing."""
         from urllib.parse import urlparse
@@ -180,35 +223,19 @@ class WebServerGatewayInterface(BaseAdapter):
         environ = self._create_environ(request)
         request.url = original_url
 
-        status_code = None
-        response_headers: list[tuple[str, str]] = []
-
-        def start_response(status: str, headers: list[tuple[str, str]], exc_info=None):
-            nonlocal status_code, response_headers
-            status_code = int(status.split(" ", 1)[0])
-            response_headers = headers
-
-        result = self.app(environ, start_response)
-
-        def generate():
-            try:
-                yield from result
-            finally:
-                if hasattr(result, "close"):
-                    result.close()
-
-        ext = WSGISSEExtension(generate())
-
+        status_code, headers, body = self._run_app(environ)
+        ext = WSGISSEExtension(body)
         response = Response()
         response.status_code = status_code
-        response.headers = CaseInsensitiveDict(response_headers)
+        response.headers = CaseInsensitiveDict(headers)
         response.request = request
         response.url = original_url
         response.encoding = response.headers.get("content-type", "utf-8")  # type: ignore[assignment]
 
-        raw_io = _WSGIRawIO(iter([]), response_headers)  # type: ignore[arg-type]
+        raw_io = _WSGIRawIO(iter([]), headers)  # type: ignore[arg-type]
         raw_io.extension = ext
         response.raw = raw_io  # type: ignore
+        extract_cookies_to_jar(response.cookies, request, response.raw)
         response._content = False
         response._content_consumed = False
 
@@ -228,47 +255,24 @@ class WebServerGatewayInterface(BaseAdapter):
 
         environ = self._create_environ(request)
 
-        status_code = None
-        response_headers: list[tuple[str, str]] = []
-
-        def start_response(status: str, headers: list[tuple[str, str]], exc_info=None):
-            nonlocal status_code, response_headers
-            status_code = int(status.split(" ", 1)[0])
-            response_headers = headers
-
-        result = self.app(environ, start_response)
-
+        status_code, headers, body = self._run_app(environ)
         response = Response()
 
         response.status_code = status_code
-        response.headers = CaseInsensitiveDict(response_headers)
+        response.headers = CaseInsensitiveDict(headers)
         response.request = request
         response.url = request.url
         response.encoding = response.headers.get("content-type", "utf-8")  # type: ignore[assignment]
 
-        # Wrap the WSGI iterator for streaming
-        def generate():
-            try:
-                yield from result
-            finally:
-                if hasattr(result, "close"):
-                    result.close()
-
-        response.raw = _WSGIRawIO(generate(), response_headers)  # type: ignore
+        response.raw = _WSGIRawIO(body, headers)  # type: ignore
+        extract_cookies_to_jar(response.cookies, request, response.raw)
 
         if stream:
             response._content = False  # Indicate content not yet consumed
             response._content_consumed = False
         else:
             # Consume all content immediately
-            body_chunks: list[bytes] = []
-            try:
-                for chunk in result:
-                    body_chunks.append(chunk)
-            finally:
-                if hasattr(result, "close"):
-                    result.close()
-            response._content = b"".join(body_chunks)
+            response._content = b"".join(body)
 
         return response
 
@@ -282,13 +286,9 @@ class WebServerGatewayInterface(BaseAdapter):
 
         if isinstance(body, str):
             body = body.encode("utf-8")
-        elif isinstance(body, typing.Iterable) and not isinstance(body, (str, bytes, bytearray, tuple)):
-            tmp = b""
-
-            for chunk in body:
-                tmp += chunk  # type: ignore[operator]
-
-            body = tmp
+        elif not isinstance(body, (bytes, bytearray)):
+            chunks = typing.cast("typing.Iterable[bytes | str]", body)
+            body = b"".join(chunk.encode("utf-8") if isinstance(chunk, str) else chunk for chunk in chunks)
 
         environ = {
             "REQUEST_METHOD": request.method,
@@ -314,9 +314,8 @@ class WebServerGatewayInterface(BaseAdapter):
                 key_upper = key.upper().replace("-", "_")
                 if key_upper == "CONTENT_TYPE":
                     environ["CONTENT_TYPE"] = value
-                elif key_upper == "CONTENT_LENGTH":
-                    environ["CONTENT_LENGTH"] = value
-                else:
+                # wsgi.input already contains the decoded bytes with a known length.
+                elif key_upper not in ("CONTENT_LENGTH", "TRANSFER_ENCODING"):
                     environ[f"HTTP_{key_upper}"] = value
 
         return environ

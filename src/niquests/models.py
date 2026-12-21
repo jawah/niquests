@@ -14,12 +14,14 @@ import datetime
 # Implicit import within threads may cause LookupError when standard library is in a ZIP,
 # such as in Embedded Python. See https://github.com/psf/requests/issues/3578.
 import encodings.idna  # noqa: F401
+import json as _stdlib_json
+import math
 import warnings
 
 try:
     import meteorjson as _json  # type: ignore[import]
 except ImportError:
-    import json as _json
+    _json = _stdlib_json
 
 import typing
 
@@ -27,6 +29,8 @@ if typing.TYPE_CHECKING:
     from typing_extensions import Literal
 
 from collections.abc import Mapping
+from dataclasses import fields, is_dataclass
+from enum import Enum
 from http import cookiejar as cookielib
 from io import UnsupportedOperation
 from urllib.parse import urlencode, urlsplit, urlunparse
@@ -137,6 +141,24 @@ CONTENT_CHUNK_SIZE = 10 * 1024
 ITER_CHUNK_SIZE = -1
 
 
+def _check_json_floats(value: typing.Any) -> None:
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError("Out of range float values are not JSON compliant")
+    elif isinstance(value, dict):
+        for item in value.values():
+            _check_json_floats(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _check_json_floats(item)
+    elif isinstance(value, Enum):
+        _check_json_floats(value.value)
+    elif is_dataclass(value):
+        for field in fields(value):
+            if not field.name.startswith("_"):
+                _check_json_floats(getattr(value, field.name))
+
+
 class _LineDecoder:
     """Accumulate record fragments while preserving iter_lines' chunk-boundary semantics."""
 
@@ -196,6 +218,8 @@ class TransferProgress:
     def percentage(self) -> float | None:
         if self.content_length is None:
             return None
+        if self.content_length == 0:
+            return 100.0 if self.is_completed else 0.0
 
         return round((self.total / self.content_length) * 100.0, 3)
 
@@ -273,6 +297,8 @@ class Request:
 
     @property
     def oheaders(self) -> Headers:
+        if isinstance(self.headers, list):
+            return parse_it(CaseInsensitiveDict(self.headers))
         return parse_it(self.headers)
 
     def __repr__(self) -> str:
@@ -523,6 +549,13 @@ class PreparedRequest:
     def prepare_headers(self, headers: HeadersType | None) -> None:
         """Prepares the given HTTP headers."""
 
+        # urllib3 stores header values in mutable lists. Only share our own tuples.
+        if type(headers) is CaseInsensitiveDict and all(
+            isinstance(name, str) and isinstance(entry, tuple) for name, entry in headers._store.items()
+        ):
+            self.headers = headers.copy()
+            return
+
         self.headers = CaseInsensitiveDict()
 
         if headers:
@@ -565,13 +598,16 @@ class PreparedRequest:
                 if not isinstance(body, (str, bytes)):
                     raise TypeError("The configured JSON encoder must return str or bytes.")
             else:
-                json_kwargs = {}
-
-                if not hasattr(_json, "meteorjson"):
-                    json_kwargs["allow_nan"] = False
-
                 try:
-                    body = _json.dumps(json, **json_kwargs)
+                    if _json is _stdlib_json:
+                        body = _stdlib_json.dumps(json, allow_nan=False)
+                    else:
+                        encoded = _json.dumps(json)
+                        # MeteorJSON encodes non-finite floats as null. Only inspect
+                        # the input when the encoded payload could contain one.
+                        if b"null" in encoded:
+                            _check_json_floats(json)
+                        body = encoded
                 except ValueError as ve:
                     raise InvalidJSONError(ve, request=self)
 
@@ -612,7 +648,7 @@ class PreparedRequest:
 
             if length:
                 self.headers["Content-Length"] = str(length)
-            elif body:
+            elif body and "Content-Length" not in self.headers:
                 self.headers["Transfer-Encoding"] = "chunked"
         else:
             # Multi-part file uploads.
@@ -736,6 +772,9 @@ class PreparedRequest:
         """
         assert self.headers is not None, "method prepare_cookies must be invoked after prepare_headers"
 
+        if cookies is None:
+            self._cookies = RequestsCookieJar()
+            return
         if type(cookies) is cookielib.CookieJar:
             # A plain stdlib CookieJar carries no special behavior, so we coerce it into a
             # RequestsCookieJar to expose the convenient mapping interface.
@@ -870,9 +909,9 @@ class PreparedRequest:
         or 4-tuples (filename, fileobj, contentype, custom_headers).
         """
         if not files:
-            raise ValueError("Files must be provided.")
+            raise ValueError("Files must be provided.")  # Defensive: prepare_body only calls this with nonempty files.
         elif isinstance(data, str):
-            raise ValueError("Data must not be a string.")
+            raise ValueError("Data must not be a string.")  # Defensive: prepare_body rejects string data with files.
 
         new_fields: list[tuple[str, bytes] | RequestField] = []
         fields: list[tuple[str | bytes, str | bytes]] = to_key_val_list(data or {})
@@ -973,6 +1012,7 @@ class Response:
         "_content",
         "status_code",
         "headers",
+        "trailers",
         "url",
         "history",
         "encoding",
@@ -1099,6 +1139,10 @@ class Response:
         Determine if response isn't received and is actually a placeholder.
         Only significant if request was sent through a multiplexed connection.
         """
+        # Adapters add and remove _promise on the instance. Subclasses may
+        # provide it through a slot or descriptor instead.
+        if type(self) in (Response, AsyncResponse):
+            return "_promise" in object.__getattribute__(self, "__dict__")
         try:
             super().__getattribute__("_promise")
             return True
@@ -1114,6 +1158,9 @@ class Response:
             pass
 
     def __getattribute__(self, item):
+        if type(self) is Response and "_promise" not in object.__getattribute__(self, "__dict__"):
+            return object.__getattribute__(self, item)
+
         getattribute = super().__getattribute__
         try:
             if getattribute("raw") is None and item in Response.__lazy_attrs__ and getattribute("lazy"):
@@ -1158,6 +1205,8 @@ class Response:
         # pickled objects do not have .raw
         setattr(self, "_content_consumed", True)
         setattr(self, "raw", None)
+        if "trailers" not in state:
+            self.trailers = CaseInsensitiveDict()
 
         for name, value in state.items():
             setattr(self, name, value)
@@ -1237,6 +1286,26 @@ class Response:
             return self.request.ocsp_verified
         return None
 
+    def _raise_stream_error(self, error: ProtocolError | DecodeError | ReadTimeoutError | SSLError) -> typing.NoReturn:
+        if self.download_progress is not None:
+            self.download_progress.any_error = True
+
+        if isinstance(error, ProtocolError):
+            raise ChunkedEncodingError(error)
+        if isinstance(error, DecodeError):
+            raise ContentDecodingError(error)
+        if isinstance(error, ReadTimeoutError):
+            raise ConnectionError(error)
+        raise RequestsSSLError(error)
+
+    def _finish_stream(self) -> None:
+        if self.raw is not None and hasattr(self.raw, "trailers"):
+            self.trailers = CaseInsensitiveDict(self.raw.trailers)
+
+        if self.download_progress is not None and not self.download_progress.any_error:
+            self.download_progress.is_completed = True
+        self._content_consumed = True
+
     @typing.overload
     def iter_content(
         self, chunk_size: int | None = ..., decode_unicode: Literal[False] = ...
@@ -1270,52 +1339,35 @@ class Response:
         """
 
         def generate() -> typing.Generator[bytes, None, None]:
-            assert self.raw is not None
+            raw = self.raw
+            assert raw is not None
 
-            can_track_progress = hasattr(self.raw, "_fp") and hasattr(self.raw._fp, "data_in_count")
-
-            if can_track_progress and self.download_progress is None:
-                if "content-length" in self.headers:
-                    self.download_progress = TransferProgress()
-                    try:
-                        self.download_progress.content_length = int(self.headers["content-length"])
-                    except ValueError:
-                        pass
-            # Special case for urllib3.
-            if hasattr(self.raw, "stream"):
+            progress = self.download_progress
+            if progress is None and hasattr(getattr(raw, "_fp", None), "data_in_count") and "content-length" in self.headers:
+                self.download_progress = progress = TransferProgress()
                 try:
-                    for chunk in self.raw.stream(chunk_size, decode_content=True):
-                        if self.download_progress is not None:
-                            self.download_progress.total = self.raw._fp.data_in_count  # type: ignore[union-attr]
+                    progress.content_length = int(self.headers["content-length"])
+                except ValueError:
+                    pass
+
+            # Special case for urllib3.
+            if hasattr(raw, "stream"):
+                try:
+                    for chunk in raw.stream(chunk_size, decode_content=True):
+                        if progress is not None:
+                            progress.total = raw._fp.data_in_count  # type: ignore[union-attr]
                         yield chunk
-                except ProtocolError as e:
-                    if self.download_progress is not None:
-                        self.download_progress.any_error = True
-                    raise ChunkedEncodingError(e)
-                except DecodeError as e:
-                    if self.download_progress is not None:
-                        self.download_progress.any_error = True
-                    raise ContentDecodingError(e)
-                except ReadTimeoutError as e:
-                    if self.download_progress is not None:
-                        self.download_progress.any_error = True
-                    raise ConnectionError(e)
-                except SSLError as e:
-                    if self.download_progress is not None:
-                        self.download_progress.any_error = True
-                    raise RequestsSSLError(e)
+                except (ProtocolError, DecodeError, ReadTimeoutError, SSLError) as e:
+                    self._raise_stream_error(e)
             else:
                 # Standard file-like object.
                 while True:
-                    chunk = self.raw.read(chunk_size)
+                    chunk = raw.read(chunk_size)
                     if not chunk:
                         break
                     yield chunk
 
-            if self.raw is not None and hasattr(self.raw, "trailers"):
-                self.trailers = CaseInsensitiveDict(self.raw.trailers)
-
-            self._content_consumed = True
+            self._finish_stream()
 
         if self._content_consumed and isinstance(self._content, bool):
             raise StreamConsumedError()
@@ -1373,22 +1425,8 @@ class Response:
                         if self.download_progress is not None:
                             self.download_progress.total = self.raw._fp.data_in_count  # type: ignore[union-attr]
                         yield chunk
-                except ProtocolError as e:
-                    if self.download_progress is not None:
-                        self.download_progress.any_error = True
-                    raise ChunkedEncodingError(e)
-                except DecodeError as e:
-                    if self.download_progress is not None:
-                        self.download_progress.any_error = True
-                    raise ContentDecodingError(e)
-                except ReadTimeoutError as e:
-                    if self.download_progress is not None:
-                        self.download_progress.any_error = True
-                    raise ConnectionError(e)
-                except SSLError as e:
-                    if self.download_progress is not None:
-                        self.download_progress.any_error = True
-                    raise RequestsSSLError(e)
+                except (ProtocolError, DecodeError, ReadTimeoutError, SSLError) as e:
+                    self._raise_stream_error(e)
             else:
                 # Standard file-like object.
                 while True:
@@ -1397,10 +1435,7 @@ class Response:
                         break
                     yield chunk
 
-            if self.raw is not None and hasattr(self.raw, "trailers"):
-                self.trailers = CaseInsensitiveDict(self.raw.trailers)
-
-            self._content_consumed = True
+            self._finish_stream()
 
         if self._content_consumed and isinstance(self._content, bool):
             raise StreamConsumedError()
@@ -1471,20 +1506,16 @@ class Response:
         >>> r.oheaders.content_type[0]
         'text/html'
         """
-        if self.raw:
-            headers = parse_it(self.raw)
-            headers -= "Set-Cookie"
-            return headers
-        return parse_it(self.headers)
+        headers = parse_it(self.raw or self.headers)
+        headers -= "Set-Cookie"
+        return headers
 
     @property
     def otrailers(self) -> Headers:
         """
         Retrieve trailers as they were objects. There is no need to parse headers yourself.
         """
-        if self.raw:
-            return parse_it(self.raw.trailers)
-        return parse_it(self.trailers)
+        return parse_it(getattr(self.raw, "trailers", None) or self.trailers)
 
     @property
     def content(self) -> bytes | None:
@@ -1558,6 +1589,16 @@ class Response:
 
         return str(self.content, self.encoding, errors="replace")
 
+    def _json_utf8_fallback(self, content: bytes, kwargs: dict[str, typing.Any]) -> typing.Any:
+        # A failed guess must not change how subsequent reads interpret a binary body.
+        try:
+            result = _json.loads(content.decode("utf-8", errors="replace"), **kwargs)
+        except _json.JSONDecodeError:
+            raise RequestsJSONDecodeError("response content is not JSON", "", 0) from None
+
+        self.encoding = "utf-8"
+        return result
+
     def json(self, **kwargs: typing.Any) -> typing.Any:
         r"""Returns the json-encoded content of a response, if any.
 
@@ -1570,10 +1611,7 @@ class Response:
             raise RequestsJSONDecodeError("response content is not JSON", "", 0)
 
         if not self.encoding:
-            # No encoding set. JSON RFC 4627 section 3 states we should expect
-            # UTF-8, -16 or -32. Detect which one to use; If the detection or
-            # decoding fails, fall back to `self.text` (using charset_normalizer to make
-            # a best guess).
+            # Detect UTF-8, UTF-16 or UTF-32 before trying the UTF-8 fallback.
             encoding_guess = from_bytes(
                 self.content,
                 cp_isolation=[
@@ -1594,8 +1632,7 @@ class Response:
                     return _json.loads(str(encoding_guess), **kwargs)
                 except _json.JSONDecodeError as e:
                     raise RequestsJSONDecodeError(e.msg, e.doc, e.pos)
-            else:
-                self.encoding = "utf-8"  # try Unicode anyway[...]
+            return self._json_utf8_fallback(self.content, kwargs)
 
         plain_content = self.text
 
@@ -1758,7 +1795,21 @@ class AsyncResponse(Response):
     async def __aexit__(self, exc_type, exc_val, exc_tb):
         await self.close()
 
+    def __getstate__(self):
+        lazy = self.lazy
+        if lazy or self._content is False:
+            error = MultiplexingError if lazy else TypeError
+            raise error(
+                "Cannot pickle an AsyncResponse without a buffered body. "
+                "Read the body with `await response.content` before pickling. "
+                "Iterating over the stream does not buffer the body."
+            )
+        return super().__getstate__()
+
     def __getattribute__(self, item):
+        if type(self) is AsyncResponse and "_promise" not in object.__getattribute__(self, "__dict__"):
+            return object.__getattribute__(self, item)
+
         if item in AsyncResponse.__lazy_attrs__ and self.lazy:
             raise MultiplexingError(
                 "Accessing a lazy async response produced by an AsyncSession is forbidden this way. "
@@ -1792,42 +1843,32 @@ class AsyncResponse(Response):
             bytes,
             None,
         ]:
-            assert self.raw is not None
+            raw = self.raw
+            assert raw is not None
 
-            can_track_progress = hasattr(self.raw, "_fp") and hasattr(self.raw._fp, "data_in_count")
-
-            if can_track_progress and self.download_progress is None:
-                if "content-length" in self.headers:
-                    self.download_progress = TransferProgress()
-                    try:
-                        self.download_progress.content_length = int(self.headers["content-length"])
-                    except ValueError:
-                        pass
+            progress = self.download_progress
+            if progress is None and hasattr(getattr(raw, "_fp", None), "data_in_count") and "content-length" in self.headers:
+                self.download_progress = progress = TransferProgress()
+                try:
+                    progress.content_length = int(self.headers["content-length"])
+                except ValueError:
+                    pass
 
             while True:
                 try:
-                    chunk = await self.raw.read(chunk_size, decode_content=True)
+                    chunk = await raw.read(chunk_size, decode_content=True)
 
-                    if self.download_progress is not None:
-                        self.download_progress.total = self.raw._fp.data_in_count  # type: ignore[union-attr]
-                except ProtocolError as e:
-                    raise ChunkedEncodingError(e)
-                except DecodeError as e:
-                    raise ContentDecodingError(e)
-                except ReadTimeoutError as e:
-                    raise ConnectionError(e)
-                except SSLError as e:
-                    raise RequestsSSLError(e)
+                    if progress is not None:
+                        progress.total = raw._fp.data_in_count  # type: ignore[union-attr]
+                except (ProtocolError, DecodeError, ReadTimeoutError, SSLError) as e:
+                    self._raise_stream_error(e)
 
                 if not chunk:
                     break
 
                 yield chunk
 
-            if self.raw is not None and hasattr(self.raw, "trailers"):
-                self.trailers = CaseInsensitiveDict(self.raw.trailers)
-
-            self._content_consumed = True
+            self._finish_stream()
 
         if self._content_consumed and isinstance(self._content, bool):
             raise StreamConsumedError()
@@ -1869,24 +1910,15 @@ class AsyncResponse(Response):
 
                     if self.download_progress is not None:
                         self.download_progress.total = self.raw._fp.data_in_count  # type: ignore[union-attr]
-                except ProtocolError as e:
-                    raise ChunkedEncodingError(e)
-                except DecodeError as e:
-                    raise ContentDecodingError(e)
-                except ReadTimeoutError as e:
-                    raise ConnectionError(e)
-                except SSLError as e:
-                    raise RequestsSSLError(e)
+                except (ProtocolError, DecodeError, ReadTimeoutError, SSLError) as e:
+                    self._raise_stream_error(e)
 
                 if not chunk:
                     break
 
                 yield chunk
 
-            if self.raw is not None and hasattr(self.raw, "trailers"):
-                self.trailers = CaseInsensitiveDict(self.raw.trailers)
-
-            self._content_consumed = True
+            self._finish_stream()
 
         if self._content_consumed and isinstance(self._content, bool):
             raise StreamConsumedError()
@@ -1949,10 +1981,10 @@ class AsyncResponse(Response):
                 self._content = None
             else:
                 try:
-                    if isinstance(self.raw, BaseAsyncHTTPResponse):
+                    if isinstance(self.raw, BaseAsyncHTTPResponse) or iscoroutinefunction(self.raw.read):
                         self._content = await self.raw.read(decode_content=True)  # type: ignore[arg-type]
                     else:
-                        raise OSError
+                        raise OSError  # Defensive: Async adapters supply an awaitable reader.
                 except ProtocolError as e:
                     raise ChunkedEncodingError(e)
                 except DecodeError as e:
@@ -2008,10 +2040,7 @@ class AsyncResponse(Response):
             raise RequestsJSONDecodeError("response content is not JSON", "", 0)
 
         if not self.encoding:
-            # No encoding set. JSON RFC 4627 section 3 states we should expect
-            # UTF-8, -16 or -32. Detect which one to use; If the detection or
-            # decoding fails, fall back to `self.text` (using charset_normalizer to make
-            # a best guess).
+            # Detect UTF-8, UTF-16 or UTF-32 before trying the UTF-8 fallback.
             encoding_guess = from_bytes(
                 content,
                 cp_isolation=[
@@ -2032,8 +2061,7 @@ class AsyncResponse(Response):
                     return _json.loads(str(encoding_guess), **kwargs)
                 except _json.JSONDecodeError as e:
                     raise RequestsJSONDecodeError(e.msg, e.doc, e.pos)
-            else:
-                self.encoding = "utf-8"
+            return self._json_utf8_fallback(content, kwargs)
 
         plain_content = await self.text
 

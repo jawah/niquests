@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import typing
 
-from js import Promise  # type: ignore[import]
+from js import Promise, clearTimeout, setTimeout  # type: ignore[import]
 from pyodide.ffi import create_proxy, run_sync  # type: ignore[import]
 
 try:
@@ -28,7 +28,7 @@ class PyodideWebSocketExtension(WebSocketExtensionFromHTTP):
     next_payload() which blocks via run_sync on a JS Promise.
     """
 
-    def __init__(self, url: str) -> None:
+    def __init__(self, url: str, timeout: float | None = None) -> None:
         if JSWebSocket is None:  # Defensive: depends on JS runtime
             raise OSError(
                 "WebSocket is not available in this JavaScript runtime. "
@@ -45,36 +45,23 @@ class PyodideWebSocketExtension(WebSocketExtensionFromHTTP):
         self._ws = JSWebSocket.new(url)
         self._ws.binaryType = "arraybuffer"
 
-        # Open/error signaling via a JS Promise (not asyncio.Future,
-        # because run_sync/JSPI does not drive the asyncio event loop).
-        _open_state: dict[str, typing.Any] = {
-            "resolve": None,
-            "reject": None,
-        }
+        # Resolve the handshake with an outcome. A rejected JS string can leave
+        # run_sync waiting indefinitely instead of delivering a Python exception.
+        resolve_open: typing.Any = None
 
         def _open_executor(resolve: typing.Any, reject: typing.Any) -> None:
-            _open_state["resolve"] = resolve
-            _open_state["reject"] = reject
+            nonlocal resolve_open
+            resolve_open = resolve
 
         exec_proxy = create_proxy(_open_executor)
         open_promise = Promise.new(exec_proxy)
-        self._proxies.append(exec_proxy)
+        exec_proxy.destroy()
 
-        # JS→Python callbacks: invoked by the browser event loop, not Python call
-        # frames, so coverage cannot trace into them.
         def _onopen(event: typing.Any) -> None:  # Defensive: JS callback
-            r = _open_state["resolve"]
-            if r is not None:
-                _open_state["resolve"] = None
-                _open_state["reject"] = None
-                r()
+            resolve_open(True)
 
         def _onerror(event: typing.Any) -> None:  # Defensive: JS callback
-            r = _open_state["reject"]
-            if r is not None:
-                _open_state["resolve"] = None
-                _open_state["reject"] = None
-                r("WebSocket connection failed")
+            resolve_open(False)
 
         def _onmessage(event: typing.Any) -> None:  # Defensive: JS callback
             data = event.data
@@ -93,6 +80,8 @@ class PyodideWebSocketExtension(WebSocketExtensionFromHTTP):
                 self._pending.append(msg)
 
         def _onclose(event: typing.Any) -> None:  # Defensive: JS callback
+            resolve_open(False)
+            self._release_proxies()
             if self._waiting_resolve is not None:
                 self._last_msg = None
                 r = self._waiting_resolve
@@ -112,8 +101,19 @@ class PyodideWebSocketExtension(WebSocketExtensionFromHTTP):
             self._proxies.append(proxy)
             setattr(self._ws, name, proxy)
 
-        # Block until the connection is open (or error rejects the promise)
-        run_sync(open_promise)
+        timer = setTimeout(resolve_open, int(timeout * 1000), "timeout") if timeout is not None else None
+        try:
+            outcome = run_sync(open_promise)
+            if outcome == "timeout":
+                raise TimeoutError("WebSocket handshake timed out")
+            if not outcome:
+                raise ConnectionError("WebSocket connection failed")
+        except BaseException:
+            self.close()
+            raise
+        finally:
+            if timer is not None:
+                clearTimeout(timer)
 
     def start(self, response: HTTPResponse) -> None:
         raise NotImplementedError
@@ -171,12 +171,16 @@ class PyodideWebSocketExtension(WebSocketExtensionFromHTTP):
             return
 
         self._closed = True
+        self._release_proxies()
 
         try:
             self._ws.close()
         except Exception:  # Defensive: suppress JS errors on teardown
             pass
 
+    def _release_proxies(self) -> None:
+        # Detach listeners before destroying the Python callbacks they reference.
+        self._ws.onopen = self._ws.onerror = self._ws.onmessage = self._ws.onclose = None
         for proxy in self._proxies:
             try:
                 proxy.destroy()

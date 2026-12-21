@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import pickle
 import socket
 import threading
 import time
@@ -96,6 +97,11 @@ class TestTestServer:
     def test_trailer_header_caught(self):
         server = Server.text_response_server(
             "HTTP/1.1 200 OK\r\n"
+            "Content-Type: text/plain; charset=utf-8\r\n"
+            "X-Note: first\r\n"
+            "X-Note: second\r\n"
+            "Set-Cookie: a=1; Path=/\r\n"
+            "Set-Cookie: b=2; Path=/\r\n"
             "Transfer-Encoding: chunked\r\n"
             "Trailer: Server-Timing\r\n\r\n"
             "6\r\nroflol\r\n"
@@ -110,7 +116,24 @@ class TestTestServer:
 
             assert r.status_code == 200
             assert r.text == "roflol"
+            fields = dict(r.headers.items())
+            assert r.headers == fields
+            fields["X-Note"] = "first, different"
+            assert r.headers != fields
+            headers = r.oheaders
+            assert headers.content_type.charset == "utf-8"
+            assert [str(note) for note in headers.x_note] == ["first", "second"]
+            assert "Set-Cookie" not in headers
+            assert r.cookies.get_dict() == {"a": "1", "b": "2"}
             assert r.trailers["Server-Timing"] == "1.225"
+            assert str(r.otrailers.server_timing) == "1.225"
+
+            restored = pickle.loads(pickle.dumps(r))
+            assert "Set-Cookie" not in restored.oheaders
+            assert restored.headers["Set-Cookie"] == r.headers["Set-Cookie"]
+            assert restored.cookies.get_dict() == {"a": "1", "b": "2"}
+            assert restored.trailers["server-timing"] == "1.225"
+            assert str(restored.otrailers.server_timing) == "1.225"
 
     def test_invalid_location_response(self):
         server = Server.text_response_server(

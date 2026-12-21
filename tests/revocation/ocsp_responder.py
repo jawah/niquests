@@ -7,6 +7,7 @@ import socket
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Callable, Iterable
 from urllib.parse import unquote_to_bytes
 
 from cryptography import x509
@@ -24,12 +25,52 @@ def load_certificate(path: Path) -> x509.Certificate:
     return x509.load_pem_x509_certificate(path.read_bytes())
 
 
+def response_signer(directory: Path) -> Callable[..., ocsp.OCSPResponse]:
+    """Reuse the local signing key across requests and cache test cases."""
+    issuer = load_certificate(directory / "intermediate.pem")
+    responder = load_certificate(directory / "ocsp-responder.pem")
+    responder_key = load_pem_private_key((directory / "ocsp-responder.key").read_bytes(), password=None)
+
+    def sign(
+        certificate: x509.Certificate,
+        status: ocsp.OCSPCertStatus = ocsp.OCSPCertStatus.GOOD,
+        *,
+        this_update: datetime | None = None,
+        next_update: datetime | None = None,
+        algorithm: hashes.HashAlgorithm | None = None,
+        extensions: Iterable[x509.Extension] = (),
+        revoked_at: datetime | None = None,
+        revocation_reason: x509.ReasonFlags | None = None,
+    ) -> ocsp.OCSPResponse:
+        now = datetime.now(timezone.utc)
+        builder = (
+            ocsp.OCSPResponseBuilder()
+            .add_response(
+                cert=certificate,
+                issuer=issuer,
+                algorithm=algorithm or hashes.SHA1(),
+                cert_status=status,
+                this_update=this_update or now - timedelta(seconds=5),
+                next_update=next_update or now + timedelta(minutes=10),
+                revocation_time=revoked_at,
+                revocation_reason=revocation_reason,
+            )
+            .responder_id(ocsp.OCSPResponderEncoding.HASH, responder)
+            .certificates([responder])
+        )
+        for extension in extensions:
+            if isinstance(extension.value, x509.OCSPNonce):
+                builder = builder.add_extension(extension.value, critical=extension.critical)
+        return builder.sign(responder_key, hashes.SHA256())
+
+    return sign
+
+
 def create_server(directory: Path, port: int = 0) -> ThreadingHTTPServer:
     """Load one fixture PKI and bind a loopback server; the caller runs/closes it."""
     directory = Path(directory)
     issuer = load_certificate(directory / "intermediate.pem")
-    responder = load_certificate(directory / "ocsp-responder.pem")
-    responder_key = load_pem_private_key((directory / "ocsp-responder.key").read_bytes(), password=None)
+    sign = response_signer(directory)
     good = load_certificate(directory / "good-ocsp.pem")
     revoked = load_certificate(directory / "revoked-ocsp.pem")
     crl = x509.load_der_x509_crl((directory / "intermediate.crl").read_bytes())
@@ -108,27 +149,17 @@ def create_server(directory: Path, port: int = 0) -> ThreadingHTTPServer:
                 self.send_ocsp(ocsp.OCSPResponseBuilder.build_unsuccessful(ocsp.OCSPResponseStatus.UNAUTHORIZED))
                 return
 
-            now = datetime.now(timezone.utc)
             is_revoked = status == ocsp.OCSPCertStatus.REVOKED
-            builder = (
-                ocsp.OCSPResponseBuilder()
-                .add_response(
-                    cert=certificate,
-                    issuer=issuer,
+            self.send_ocsp(
+                sign(
+                    certificate,
+                    status,
                     algorithm=algorithm,
-                    cert_status=status,
-                    this_update=now - timedelta(seconds=5),
-                    next_update=now + timedelta(minutes=10),
-                    revocation_time=revoked_at if is_revoked else None,
+                    extensions=extensions,
+                    revoked_at=revoked_at if is_revoked else None,
                     revocation_reason=revocation_reason if is_revoked else None,
                 )
-                .responder_id(ocsp.OCSPResponderEncoding.HASH, responder)
-                .certificates([responder])
             )
-            for extension in extensions:
-                if isinstance(extension.value, x509.OCSPNonce):
-                    builder = builder.add_extension(extension.value, critical=extension.critical)
-            self.send_ocsp(builder.sign(responder_key, hashes.SHA256()))
 
         def send_ocsp(self, response: ocsp.OCSPResponse) -> None:
             payload = response.public_bytes(serialization.Encoding.DER)

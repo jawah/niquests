@@ -6,19 +6,17 @@ from pyodide.http import pyfetch  # type: ignore[import]
 
 from ....packages.urllib3.contrib.webextensions._async.sse import AsyncServerSideEventExtensionFromHTTP
 from ....packages.urllib3.contrib.webextensions.sse import ServerSentEvent
+from ...sgi._sse import _SSEParser
+from .. import _body_length, _check_length, _read_error
 
 
 class AsyncPyodideSSEExtension(AsyncServerSideEventExtensionFromHTTP):
-    """Async SSE extension for Pyodide using pyfetch streaming + manual SSE parsing.
-
-    Reads from a ReadableStream reader, buffers partial lines,
-    and parses complete SSE events.
-    """
+    """Feed asynchronous Fetch chunks to the shared SSE parser."""
 
     def __init__(self) -> None:
         self._closed = False
-        self._buffer: str = ""
-        self._last_event_id: str | None = None
+        self._parser = _SSEParser()
+        self._received = 0
         self._reader: typing.Any = None
 
     async def start(self, url: str, headers: dict[str, str] | None = None) -> None:  # type: ignore[override]
@@ -34,29 +32,35 @@ class AsyncPyodideSSEExtension(AsyncServerSideEventExtensionFromHTTP):
 
         js_response = await pyfetch(url, **fetch_options)
 
+        self.response = js_response
+        self._expected_length = _body_length(js_response, js_response.headers)
         body = js_response.js_response.body
-        if body is not None:
+        if js_response.status == 200 and body:
             self._reader = body.getReader()
 
     @property
     def closed(self) -> bool:
         return self._closed
 
-    async def _read_chunk(self) -> str | None:
+    async def _read_chunk(self) -> bytes | None:
         """Read the next chunk from the ReadableStream."""
         if self._reader is None:
             return None
 
         try:
             result = await self._reader.read()
-            if result.done:
-                return None
-            value = result.value
-            if value is not None:
-                return bytes(value.to_py()).decode("utf-8")
+        except Exception as e:
+            await self.close()
+            raise _read_error(e, None) from e
+
+        if result.done:
+            await self.close()
+            _check_length(self._expected_length, self._received)
             return None
-        except Exception:
-            return None
+        value = result.value
+        if value is not None:
+            return bytes(value.to_py())
+        return None  # Defensive: Fetch yields a Uint8Array until EOF.
 
     async def next_payload(self, *, raw: bool = False) -> ServerSentEvent | str | None:
         """Read and parse the next SSE event from the stream.
@@ -64,75 +68,17 @@ class AsyncPyodideSSEExtension(AsyncServerSideEventExtensionFromHTTP):
         if self._closed:
             raise OSError("The SSE extension is closed")
 
-        # Keep reading chunks until we have a complete event (double newline)
         while True:
-            # Check if we already have a complete event in the buffer
-            sep_idx = self._buffer.find("\n\n")
-            if sep_idx == -1:
-                sep_idx = self._buffer.find("\r\n\r\n")
-                if sep_idx != -1:
-                    sep_len = 4
-                else:
-                    sep_len = 2
-            else:
-                sep_len = 2
+            event = self._parser.next_payload(raw)
+            if event is not None:
+                return event
 
-            if sep_idx != -1:
-                raw_event = self._buffer[:sep_idx]
-                self._buffer = self._buffer[sep_idx + sep_len :]
-
-                event = self._parse_event(raw_event)
-
-                if event is not None:
-                    if raw:
-                        return raw_event + "\n\n"
-                    return event
-
-                # Empty event (e.g. just comments), try next
-                continue
-
-            # Need more data
             chunk = await self._read_chunk()
             if chunk is None:
                 self._closed = True
                 return None
-
-            self._buffer += chunk
-
-    def _parse_event(self, raw_event: str) -> ServerSentEvent | None:
-        """Parse a raw SSE event block into a ServerSentEvent."""
-        kwargs: dict[str, typing.Any] = {}
-
-        for line in raw_event.splitlines():
-            if not line or line.startswith(":"):
-                continue
-            key, _, value = line.partition(":")
-            if key not in {"event", "data", "retry", "id"}:
-                continue
-            if value.startswith(" "):
-                value = value[1:]
-            if key == "id":
-                if "\u0000" in value:
-                    continue
-            if key == "retry":
-                try:
-                    value = int(value)  # type: ignore[assignment]
-                except (ValueError, TypeError):
-                    continue
-            kwargs[key] = value
-
-        if not kwargs:
-            return None
-
-        if "id" not in kwargs and self._last_event_id is not None:
-            kwargs["id"] = self._last_event_id
-
-        event = ServerSentEvent(**kwargs)
-
-        if event.id:
-            self._last_event_id = event.id
-
-        return event
+            self._received += len(chunk)
+            self._parser.buffer.extend(chunk)
 
     async def close(self) -> None:
         """Close the stream and release resources."""

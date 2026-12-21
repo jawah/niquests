@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import collections
 import contextlib
+import gzip
 import io
 import json
 import os
@@ -11,9 +12,9 @@ import pickle
 import re
 from collections.abc import MutableMapping
 from http import cookiejar as cookielib
-from http.cookies import Morsel
+from http.client import parse_headers
+from http.cookies import Morsel, SimpleCookie
 from io import StringIO
-from json import JSONDecodeError
 from pathlib import Path
 from unittest import mock
 from urllib.parse import urlparse
@@ -32,13 +33,14 @@ else:
 
 import niquests
 from niquests.adapters import AsyncHTTPAdapter, HTTPAdapter
-from niquests.auth import HTTPDigestAuth, _basic_auth_str
+from niquests.auth import BearerTokenAuth, HTTPBasicAuth, HTTPDigestAuth, HTTPProxyAuth, _basic_auth_str
 from niquests.cookies import cookiejar_from_dict, morsel_to_cookie
 from niquests.exceptions import (
     ChunkedEncodingError,
     ConnectionError,
     ConnectTimeout,
     ContentDecodingError,
+    HTTPError,
     InvalidHeader,
     InvalidProxyURL,
     InvalidSchema,
@@ -46,7 +48,6 @@ from niquests.exceptions import (
     MissingSchema,
     ProxyError,
     ReadTimeout,
-    RequestException,
     RetryError,
     Timeout,
     TooManyRedirects,
@@ -59,6 +60,7 @@ from niquests.sessions import Session
 from niquests.structures import CaseInsensitiveDict
 from niquests.utils import default_headers
 
+from .testserver.server import Server
 from .utils import override_environ
 
 # Requests to this URL should always fail with a connection timeout (nothing
@@ -76,17 +78,100 @@ class _StopSend(Exception):
 class TestRequests:
     digest_auth_algo = ("MD5", "SHA-256", "SHA-512")
 
-    def test_entry_points(self):
-        niquests.Session
-        niquests.Session().get
-        niquests.Session().head
-        niquests.get
-        niquests.head
-        niquests.put
-        niquests.patch
-        niquests.post
-        niquests.delete
-        niquests.options
+    def test_deprecated_imports(self):
+        with pytest.warns(DeprecationWarning, match="niquests._async is deprecated"):
+            from niquests import _async
+        with pytest.warns(DeprecationWarning, match="niquests._typing is deprecated"):
+            from niquests import _typing
+
+        assert _async.AsyncSession is niquests.AsyncSession
+        assert _typing.TimeoutType is niquests.typing.TimeoutType
+
+    def test_default_ca_bundle(self):
+        from niquests import _constant
+
+        bundle = _constant.DEFAULT_CA_BUNDLE
+        assert "-----BEGIN CERTIFICATE-----" in bundle
+        assert _constant.DEFAULT_CA_BUNDLE is bundle
+
+    @pytest.mark.parametrize("session", (Session, niquests.AsyncSession))
+    def test_disable_both_ip_versions(self, session):
+        with pytest.raises(RuntimeError, match="Cannot disable both IPv4 and IPv6"):
+            session(disable_ipv4=True, disable_ipv6=True)
+
+    @pytest.fixture(params=("get", "head", "options", "post", "put", "patch", "delete", "query"))
+    def entry_point(self, request):
+        method = request.param
+        kwargs = {"params": {"tag": ["a", "b"]}, "headers": {"X-Test": "forwarded"}}
+        if method == "post":
+            kwargs["data"] = b"\x00niquests\xff"
+        elif method in ("put", "patch", "query"):
+            kwargs["json"] = {"name": "café"}
+
+        def handler(sock):
+            sock.settimeout(5)
+            with sock.makefile("rb") as stream:
+                line = stream.readline()
+                headers = parse_headers(stream)
+                body = stream.read(int(headers.get("Content-Length", 0)))
+
+            if b" /target " in line:
+                status = b"200 OK"
+            else:
+                status = b"307 Temporary Redirect\r\nLocation: /target"
+            sock.sendall(b"HTTP/1.1 " + status + b"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            return line, headers, body
+
+        server = Server(handler, requests_to_handle=1 if method == "head" else 2)
+        return method, kwargs, server
+
+    def _check_entry_point(self, entry_point, response):
+        method, kwargs, server = entry_point
+        paths = ["/start?tag=a&tag=b"]
+        if method == "head":
+            assert response.status_code == 307
+            assert not response.history
+            assert response.next.method == "HEAD"
+            assert response.next.url == f"http://{server.host}:{server.port}/target"
+        else:
+            assert response.status_code == 200
+            assert [r.status_code for r in response.history] == [307]
+            paths.append("/target")
+
+        assert len(server.handler_results) == len(paths)
+        for (line, headers, body), path in zip(server.handler_results, paths):
+            assert line == f"{method.upper()} {path} HTTP/1.1\r\n".encode()
+            assert headers["X-Test"] == "forwarded"
+            if "json" in kwargs:
+                assert headers.get_content_type() == "application/json"
+                assert json.loads(body) == kwargs["json"]
+            else:
+                assert body == kwargs.get("data", b"")
+
+    @pytest.mark.parametrize("use_session", (False, True), ids=("api", "session"))
+    def test_entry_points(self, entry_point, use_session):
+        method, kwargs, server = entry_point
+        with server as (host, port):
+            url = f"http://{host}:{port}/start"
+            if use_session:
+                with niquests.Session() as s:
+                    r = getattr(s, method)(url, **kwargs)
+            else:
+                r = getattr(niquests, method)(url, **kwargs)
+        self._check_entry_point(entry_point, r)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("use_session", (False, True), ids=("api", "session"))
+    async def test_async_entry_points(self, entry_point, use_session):
+        method, kwargs, server = entry_point
+        with server as (host, port):
+            url = f"http://{host}:{port}/start"
+            if use_session:
+                async with niquests.AsyncSession() as s:
+                    r = await getattr(s, method)(url, **kwargs)
+            else:
+                r = await getattr(niquests, "a" + method)(url, **kwargs)
+        self._check_entry_point(entry_point, r)
 
     @pytest.mark.parametrize(
         "exception, url",
@@ -103,6 +188,18 @@ class TestRequests:
     def test_invalid_url(self, exception, url):
         with pytest.raises(exception):
             niquests.get(url)
+
+    @pytest.mark.asyncio
+    async def test_gather_without_multiplexing(self, httpbin):
+        with Session() as s:
+            response = s.request("get", httpbin("anything"))
+            assert s.gather(response) is None
+            assert response.json()["method"] == "GET"
+
+        async with niquests.AsyncSession() as s:
+            response = await s.request("get", httpbin("anything"))
+            assert await s.gather(response) is None
+            assert response.json()["method"] == "GET"
 
     def test_basic_building(self):
         req = niquests.Request()
@@ -146,6 +243,8 @@ class TestRequests:
 
         assert all(item is not None for item in pulse)
         assert pulse[-1].is_completed
+        assert pulse[-1].percentage == 100
+        assert repr(pulse[-1]) == "<Progress 100.0 % (30720 / 30720)>"
         assert pulse[0].content_length == 3 * 1024 * 10
         assert len(pulse) > 1
 
@@ -178,6 +277,23 @@ class TestRequests:
         prep = session.prepare_request(request)
         assert prep.url == "http://example.com/?z=1&a=1&k=1&d=1"
 
+    def test_binary_query_with_list_headers(self, httpbin):
+        req = niquests.Request("GET", httpbin("get") + "?a=1", params=bytearray(b"b=2&b=3"), headers=[("X-Note", "hello")])
+        assert repr(req) == "<Request [GET]>"
+        assert str(req.oheaders.x_note) == "hello"
+        prepared = req.prepare()
+        assert repr(prepared) == "<PreparedRequest [GET]>"
+        assert req.oheaders == prepared.oheaders
+        with niquests.Session() as s:
+            r = s.send(prepared)
+        body = r.json()
+        assert body["args"] == {"a": "1", "b": ["2", "3"]}
+        assert body["headers"]["X-Note"] == "hello"
+
+    def test_invalid_params_type(self, httpbin):
+        with pytest.raises(ValueError, match="unexpected type"):
+            niquests.Request("GET", httpbin("get"), params=42).prepare()
+
     def test_params_bytes_are_encoded(self):
         request = niquests.Request("GET", "http://example.com", params=b"test=foo").prepare()
         assert request.url == "http://example.com/?test=foo"
@@ -209,6 +325,20 @@ class TestRequests:
         r = s.send(r.prepare())
 
         assert r.status_code == 200
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("client", ["sync", "async"])
+    async def test_redirect_with_empty_location(self, client):
+        server = Server.text_response_server("HTTP/1.1 302 Found\r\nLocation: \r\nContent-Length: 0\r\n\r\n")
+        with server as (host, port):
+            url = f"http://{host}:{port}/"
+            if client == "sync":
+                response = niquests.get(url, allow_redirects=False)
+            else:
+                response = await niquests.aget(url, allow_redirects=False)
+        assert response.status_code == 302
+        assert response.headers["Location"] == ""
+        assert response.next is None
 
     def test_HTTP_302_ALLOW_REDIRECT_GET(self, httpbin):
         r = niquests.get(httpbin("redirect", "1"))
@@ -354,6 +484,37 @@ class TestRequests:
         assert r.history[0].request.url == httpbin("redirect-to?url=get") + fragment
         assert r.url == httpbin("get") + fragment
 
+    @pytest.mark.parametrize("location", (b"/caf\xe9", b"/caf\xc3\xa9"))
+    def test_redirect_location_encoding(self, location):
+        def handler(sock):
+            with sock.makefile("rb") as stream:
+                stream.readline()
+                parse_headers(stream)
+            sock.sendall(b"HTTP/1.1 302 Found\r\nLocation: " + location + b"\r\nContent-Length: 0\r\n\r\n")
+
+        with Server(handler) as (host, port):
+            r = niquests.get(f"http://{host}:{port}/", allow_redirects=False)
+        assert r.next.url == f"http://{host}:{port}/caf%C3%A9"
+
+    def test_redirect_location_unreadable_bytes(self):
+        r = niquests.Response()
+        r.status_code = 302
+        r.headers["Location"] = b"/\xff"
+        with Session() as s, pytest.raises(HTTPError, match="unreadable") as caught:
+            s.get_redirect_target(r)
+        assert isinstance(caught.value.__cause__, UnicodeDecodeError)
+
+    def test_scheme_relative_redirect_with_byte_response_url(self, httpbin):
+        def encode_url(response, **kwargs):
+            if response.is_redirect:
+                response.url = response.url.encode("ascii")
+
+        target = httpbin("get")
+        r = niquests.get(httpbin("redirect-to"), params={"url": target.split(":", 1)[1]}, hooks={"response": [encode_url]})
+        assert isinstance(r.history[0].url, bytes)
+        assert r.url == target
+        assert r.status_code == 200
+
     def test_HTTP_200_OK_GET_WITH_PARAMS(self, httpbin):
         heads = {"User-agent": "Mozilla/5.0"}
 
@@ -415,6 +576,77 @@ class TestRequests:
             params={"Set-Cookie": "foo=deleted; expires=Thu, 01-Jan-1970 00:00:01 GMT"},
         )
         assert "foo" not in s.cookies
+
+    def test_cookie_removal_by_domain_and_path(self, httpbin):
+        with niquests.Session() as s:
+            s.get(httpbin("cookies/set?token=root&keep=yes"))
+            s.get(httpbin("response-headers"), params={"Set-Cookie": "token=scoped; Path=/cookies"})
+            domain = urlparse(httpbin()).hostname
+            jar = s.cookies
+            jar.set("token", "other", domain="example.test", path="/cookies")
+
+            assert jar.multiple_domains()
+            assert sorted(jar.list_domains()) == sorted([domain, "example.test"])
+            assert sorted(jar.list_paths()) == ["/", "/cookies"]
+            assert jar.get_dict(domain=domain, path="/cookies") == {"token": "scoped"}
+            assert jar._find("token", domain=domain, path="/cookies") == "scoped"
+
+            jar.set("token", None, domain=domain, path="/cookies")
+            with pytest.raises(KeyError):
+                jar._find("token", domain=domain, path="/cookies")
+            assert jar.get("token", domain=domain, path="/cookies") is None
+            assert jar.get("token", domain="example.test") == "other"
+            assert s.get(httpbin("cookies")).json()["cookies"] == {"token": "root", "keep": "yes"}
+
+            del jar["token"]
+            assert "token" not in jar
+            assert s.get(httpbin("cookies")).json()["cookies"] == {"keep": "yes"}
+
+    def test_cookie_update_from_simple_cookie(self, httpbin):
+        with niquests.Session() as s:
+            s.cookies.update(SimpleCookie("token=scoped; Path=/cookies"))
+            assert s.get(httpbin("cookies")).json()["cookies"] == {"token": "scoped"}
+            assert "Cookie" not in s.get(httpbin("headers")).json()["headers"]
+
+    def test_cookie_policy_request_headers(self, httpbin):
+        class Policy(cookielib.DefaultCookiePolicy):
+            def set_ok(self, cookie, request):
+                return (
+                    request.get_type() == "http"
+                    and request.host == urlparse(httpbin()).netloc
+                    and request.get_header("X-Accept-Cookies") == "yes"
+                    and super().set_ok(cookie, request)
+                )
+
+        with niquests.Session() as s:
+            s.cookies.set_policy(Policy())
+            s.get(httpbin("cookies/set?skip=1"), allow_redirects=False)
+            s.get(httpbin("cookies/set?keep=2"), headers={"X-Accept-Cookies": "yes"}, allow_redirects=False)
+            assert s.get(httpbin("cookies")).json()["cookies"] == {"keep": "2"}
+
+    def test_cookie_response_headers(self, httpbin):
+        class CustomCookieJar(cookielib.CookieJar):
+            def extract_cookies(self, response, request):
+                self.fields = response.getheaders("Set-Cookie") or response.info().get_all("Set-Cookie")
+                super().extract_cookies(response, request)
+
+        with Session() as s:
+            s.cookies = CustomCookieJar()
+            s.get(httpbin("cookies/set?a=1&b=2"), allow_redirects=False)
+            assert len(s.cookies.fields) == 2
+            assert s.get(httpbin("cookies")).json()["cookies"] == {"a": "1", "b": "2"}
+
+    def test_cookie_request_without_scheme(self):
+        request = niquests.cookies.MockRequest(niquests.Request("GET", "/cookies"))
+        assert request.get_type() is None
+
+    def test_invalid_cookie_arguments(self):
+        with pytest.raises(TypeError, match="unexpected keyword"):
+            niquests.cookies.create_cookie("token", "value", unknown=True)
+        with pytest.raises(ValueError, match="only merge into CookieJar"):
+            niquests.cookies.merge_cookies({}, {"token": "value"})
+        with pytest.raises(ValueError, match="undefined request"):
+            niquests.cookies.extract_cookies_to_jar(cookielib.CookieJar(), None, None)
 
     def test_cookie_quote_wrapped(self, httpbin):
         s = niquests.Session()
@@ -532,6 +764,41 @@ class TestRequests:
         prep = ses.prepare_request(req)
         assert "Accept-Encoding" not in prep.headers
 
+    def test_prepared_request_isolation(self, httpbin):
+        calls = []
+        with Session() as s:
+            s.headers["X-Test"] = "session"
+            req = niquests.Request("GET", httpbin("headers"))
+            first = s.prepare_request(req)
+            second = s.prepare_request(req)
+            first.headers["X-Test"] = "first"
+            first.register_hook("response", calls.append)
+            first._cookies.set("private", "first")
+            first.prepare_cookies(first._cookies)
+
+            response = s.send(first)
+            assert response.json()["headers"]["X-Test"] == "first"
+            assert response.json()["headers"]["Cookie"] == "private=first"
+            headers = s.send(second).json()["headers"]
+            assert headers["X-Test"] == s.headers["X-Test"] == "session"
+            assert "Cookie" not in headers
+            assert not second._cookies and not s.cookies
+            assert calls == [response]
+            assert not req.hooks["response"] and not s.hooks["response"]
+
+    def test_prepared_header_names_and_repeated_values(self, httpbin):
+        headers = urllib3.HTTPHeaderDict()
+        headers.add("X-Repeat", "first")
+        headers.add("X-Repeat", "second")
+        req = niquests.Request("GET", httpbin("headers"), headers=CaseInsensitiveDict(headers))
+        prepared = req.prepare()
+        headers.add("X-Repeat", "third")
+        with Session() as s:
+            assert s.send(prepared).json()["headers"]["X-Repeat"] == "first, second"
+            response = s.get(httpbin("headers"), headers={b"X-Test": "bytes"})
+            assert response.request.headers["X-Test"] == "bytes"
+            assert response.json()["headers"]["X-Test"] == "bytes"
+
     def test_headers_preserve_order(self, httpbin):
         """Preserve order when headers provided as OrderedDict."""
         ses = niquests.Session()
@@ -561,6 +828,17 @@ class TestRequests:
         s = niquests.Session(headers=init_headers)
         assert s.headers == expected_headers
 
+    def test_default_request_headers(self, httpbin):
+        r = niquests.get(httpbin("headers"))
+        assert r.request.headers["Connection"] == "keep-alive"
+        if niquests.utils.BACKEND == "utls":
+            # Leave the choice of headers to the transport.
+            assert "User-Agent" not in r.request.headers
+            assert "Accept-Encoding" not in r.request.headers
+        else:
+            assert r.json()["headers"]["User-Agent"] == niquests.utils.default_user_agent()
+            assert r.json()["headers"]["Accept"] == "*/*"
+
     @pytest.mark.parametrize(
         "init_auth, expected_auth",
         [
@@ -572,6 +850,10 @@ class TestRequests:
         """Session accepts custom auth at initialization."""
         s = niquests.Session(auth=init_auth)
         assert s.auth == expected_auth
+
+    def test_invalid_auth_tuple(self):
+        with pytest.raises(ValueError, match="unsupported tuple"):
+            niquests.Request("GET", "https://example.test/", auth=("user",)).prepare()
 
     @pytest.mark.parametrize(
         "init_auth, expected_auth",
@@ -684,6 +966,24 @@ class TestRequests:
 
         assert p.headers["Authorization"] == _basic_auth_str(username, password)
 
+    @pytest.mark.parametrize(
+        "auth, expected", (("abc", "Bearer abc"), ("Bearer abc", "Bearer abc"), ("Token abc", "Token abc"))
+    )
+    def test_token_auth(self, httpbin, auth, expected):
+        r = niquests.get(httpbin("headers"), auth=auth)
+        assert r.json()["headers"]["Authorization"] == expected
+
+    def test_token_auth_equality(self):
+        assert BearerTokenAuth("token") == BearerTokenAuth("token")
+        assert BearerTokenAuth("token") != BearerTokenAuth("other")
+
+    @pytest.mark.parametrize("auth", (HTTPBasicAuth, HTTPDigestAuth))
+    def test_auth_equality(self, auth):
+        credentials = auth("user", "pass")
+        assert credentials == auth("user", "pass")
+        assert credentials != auth("other", "pass")
+        assert credentials != auth("user", "other")
+
     def test_basicauth_encodes_byte_strings(self):
         """Ensure b'test' formats as the byte string "test" rather
         than the unicode string "b'test'" in Python 3.
@@ -727,6 +1027,17 @@ class TestRequests:
         with pytest.raises(InvalidProxyURL):
             niquests.get(httpbin(), proxies={"http": "http:///example.com:8080"})
 
+    @pytest.mark.asyncio
+    async def test_async_proxy_error_on_bad_url(self, httpbin):
+        async with niquests.AsyncSession(timeout=5) as session:
+            session.trust_env = False
+            with pytest.raises(InvalidProxyURL):
+                await session.get(httpbin(), proxies={"http": "http://:8080"})
+            with pytest.raises(ProxyError) as exc:
+                await session.get(httpbin(), proxies={"http": "127.0.0.1:8080"})
+            assert isinstance(exc.value.__cause__, MissingSchema)
+            assert (await session.get(httpbin("get"))).status_code == 200
+
     def test_respect_proxy_env_on_send_self_prepared_request(self, httpbin):
         with override_environ(http_proxy=INVALID_PROXY):
             with pytest.raises(ProxyError):
@@ -763,6 +1074,47 @@ class TestRequests:
                 session = niquests.Session()
                 session.request(method="GET", url=httpbin())
 
+    @pytest.mark.parametrize("per_host", [False, True])
+    def test_sse_implementation_uses_http_proxy(self, per_host):
+        proxy = Server.text_response_server(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 13\r\n\r\ndata: ready\n\n",
+            request_timeout=0.1,
+        )
+        with proxy as (host, port), niquests.Session() as s:
+            s.trust_env = False
+            proxy_url = f"http://{host}:{port}"
+            proxies = {"http": INVALID_PROXY, "http://example.test": proxy_url} if per_host else {"http": proxy_url}
+            with s.get("psse+native://example.test/events", proxies=proxies, timeout=5) as r:
+                assert r.extension.next_payload().data == "ready"
+
+    def test_http_proxy_auth(self):
+        proxy = Server.basic_response_server(request_timeout=0.1)
+        with proxy as (host, port):
+            r = niquests.get(
+                "http://example.test/resource",
+                proxies={"http": f"http://{host}:{port}"},
+                auth=HTTPProxyAuth("user", "pass"),
+            )
+        assert r.status_code == 200
+        request = proxy.handler_results[0]
+        assert request.startswith(b"GET http://example.test/resource HTTP/1.1\r\n")
+        assert b"\r\nProxy-Authorization: Basic dXNlcjpwYXNz\r\n" in request
+        assert b"\r\nAuthorization:" not in request
+
+    @pytest.mark.asyncio
+    async def test_async_http_proxy_auth(self):
+        proxy = Server.basic_response_server(request_timeout=0.1)
+        with proxy as (host, port):
+            async with niquests.AsyncSession(timeout=5) as session:
+                session.trust_env = False
+                proxies = {"http": f"http://user:p%40ss@{host}:{port}"}
+                r = await session.get("http://example.test/resource", proxies=proxies)
+        assert r.status_code == 200
+        request = proxy.handler_results[0]
+        assert request.startswith(b"GET http://example.test/resource HTTP/1.1\r\n")
+        assert b"\r\nProxy-Authorization: Basic dXNlcjpwQHNz\r\n" in request
+        assert b"\r\nAuthorization:" not in request
+
     def test_proxy_authorization_preserved_on_request(self, httpbin):
         proxy_auth_value = "Bearer XXX"
         session = niquests.Session()
@@ -791,20 +1143,16 @@ class TestRequests:
 
         assert ("Proxy-Authorization" in prep.headers) is has_proxy_auth
 
-    def test_basicauth_with_netrc(self, httpbin):
-        auth = ("user", "pass")
+    def test_basicauth_with_netrc(self, httpbin, tmp_path, monkeypatch):
         wrong_auth = ("wronguser", "wrongpass")
         url = httpbin("basic-auth", "user", "pass")
 
-        old_auth = niquests.sessions.get_netrc_auth
+        netrc = tmp_path / ".netrc"
+        netrc.write_text(f"machine {urlparse(url).hostname} login user password pass\n")
+        monkeypatch.setenv("NETRC", str(netrc))
+        niquests.utils.get_netrc_auth.cache_clear()
 
         try:
-
-            def get_netrc_auth_mock(url):
-                return auth
-
-            niquests.sessions.get_netrc_auth = get_netrc_auth_mock
-
             # Should use netrc and work.
             r = niquests.get(url)
             assert r.status_code == 200
@@ -832,7 +1180,38 @@ class TestRequests:
             r = s.get(url)
             assert r.status_code == 401
         finally:
-            niquests.sessions.get_netrc_auth = old_auth
+            niquests.utils.get_netrc_auth.cache_clear()
+
+    @pytest.mark.parametrize("trust_env", (True, False))
+    def test_redirect_credentials(self, httpbin, tmp_path, monkeypatch, trust_env):
+        target = httpbin("headers")
+        netrc = tmp_path / ".netrc"
+        netrc.write_text(f"machine {urlparse(target).hostname} login target password secret\n")
+        monkeypatch.setenv("NETRC", str(netrc))
+        niquests.utils.get_netrc_auth.cache_clear()
+        try:
+            with Session() as s:
+                s.trust_env = trust_env
+                r = s.get(
+                    httpbin("redirect-to").replace("127.0.0.1", "localhost"),
+                    params={"url": target},
+                    auth=("source", "secret"),
+                    headers={"Proxy-Authorization": "Basic cHJveHk6cGFzcw=="},
+                )
+            original = r.history[0].request.headers
+            assert original["Authorization"] == _basic_auth_str("source", "secret")
+            assert "Proxy-Authorization" in original
+            headers = r.json()["headers"]
+            assert "Proxy-Authorization" not in headers
+            assert headers.get("Authorization") == (_basic_auth_str("target", "secret") if trust_env else None)
+        finally:
+            niquests.utils.get_netrc_auth.cache_clear()
+
+    def test_digest_auth_ignores_basic_challenge(self, httpbin):
+        r = niquests.get(httpbin("basic-auth", "user", "pass"), auth=HTTPDigestAuth("user", "pass"))
+        assert r.status_code == 401
+        assert not r.history
+        assert "Authorization" not in r.request.headers
 
     def test_DIGEST_HTTP_200_OK_GET(self, httpbin):
         for authtype in self.digest_auth_algo:
@@ -896,13 +1275,32 @@ class TestRequests:
             r = s.get(url)
             assert r.status_code == 401
 
-    def test_DIGESTAUTH_QUOTES_QOP_VALUE(self, httpbin):
+    @pytest.mark.parametrize("algorithm", digest_auth_algo)
+    def test_DIGESTAUTH_AUTH_INT(self, httpbin, algorithm):
+        # Existing subclasses override this method with two arguments.
+        class CustomDigestAuth(HTTPDigestAuth):
+            def build_digest_header(self, method, url):
+                return super().build_digest_header(method, url)
+
+        url = httpbin("digest-auth", "auth-int", "user", "pass", algorithm, "never")
+        bodies = [None, b"\x00body\xff", "café"]
+        if hasattr(memoryview, "__iter__"):  # Required for request body preparation.
+            bodies.append(memoryview(b"a-b-c")[::2])
+        with niquests.Session(auth=CustomDigestAuth("user", "pass")) as s:
+            for count, data in enumerate(bodies, start=1):
+                r = s.get(url, data=data)
+                assert r.status_code == 200
+                assert [hop.status_code for hop in r.history] == ([401] if count == 1 else [])
+                assert f"qop=auth-int, nc={count:08x}," in r.request.headers["Authorization"]
+
+    def test_DIGESTAUTH_UNQUOTED_TOKENS(self, httpbin):
         for authtype in self.digest_auth_algo:
             auth = HTTPDigestAuth("user", "pass")
             url = httpbin("digest-auth", "auth", "user", "pass", authtype)
 
             r = niquests.get(url, auth=auth)
-            assert '"auth"' in r.request.headers["Authorization"]
+            assert "qop=auth," in r.request.headers["Authorization"]
+            assert f"algorithm={authtype}," in r.request.headers["Authorization"]
 
     def test_POSTBIN_GET_POST_FILES(self, httpbin):
         url = httpbin("post")
@@ -1009,6 +1407,12 @@ class TestRequests:
         found_json = niquests.post(url, data=data).json().get("form")
         assert found_json == {"some": "data"}
 
+        with Session() as s:
+            s.params = CustomMapping({"keep": "yes", "remove": "yes"})
+            response = s.post(url, params={"remove": None, "add": "yes"})
+            assert response.json()["args"] == {"keep": "yes", "add": "yes"}
+            assert s.params == {"keep": "yes", "remove": "yes"}
+
     def test_conflicting_post_params(self, httpbin):
         url = httpbin("post")
         with open("requirements-dev.txt") as f:
@@ -1018,6 +1422,7 @@ class TestRequests:
     def test_request_ok_set(self, httpbin):
         r = niquests.get(httpbin("status", "404"))
         assert not r.ok
+        assert not r
 
     def test_status_raising(self, httpbin):
         r = niquests.get(httpbin("status", "404"))
@@ -1030,6 +1435,45 @@ class TestRequests:
     def test_decompress_gzip(self, httpbin):
         r = niquests.get(httpbin("gzip"))
         r.content.decode("ascii")
+
+    @pytest.mark.parametrize("raw", (True, False))
+    def test_stream_gzip(self, httpbin, raw):
+        with niquests.get(httpbin("gzip"), stream=True) as r:
+            assert r.headers["Content-Encoding"] == "gzip"
+            iterator = r.iter_raw if raw else r.iter_content
+            body = b"".join(iterator(16))
+            assert json.loads(gzip.decompress(body) if raw else body)["gzipped"] is True
+            assert r.download_progress.total == int(r.headers["Content-Length"])
+            assert r.download_progress.percentage == 100
+            assert r.download_progress.is_completed
+            assert not r.download_progress.any_error
+
+            with pytest.raises(niquests.exceptions.StreamConsumedError):
+                iterator(16)
+            with pytest.raises(RuntimeError, match="already consumed"):
+                r.content
+
+    @pytest.mark.parametrize("raw", (True, False))
+    def test_empty_download_progress(self, httpbin, raw):
+        with niquests.get(httpbin("status/200"), stream=True) as r:
+            chunks = r.iter_raw() if raw else r.iter_content()
+            assert list(chunks) == []
+            assert r.download_progress.content_length == 0
+            assert r.download_progress.percentage == 100
+            assert r.download_progress.is_completed
+            assert not r.download_progress.any_error
+
+    def test_stream_invalid_gzip(self, httpbin):
+        with niquests.get(httpbin("response-headers?Content-Encoding=gzip"), stream=True) as r:
+            with pytest.raises(ContentDecodingError):
+                next(r.iter_content(16))
+            assert r.download_progress.any_error
+            assert not r.download_progress.is_completed
+
+    def test_content_invalid_gzip(self, httpbin):
+        with niquests.get(httpbin("response-headers?Content-Encoding=gzip"), stream=True) as r:
+            with pytest.raises(ContentDecodingError):
+                r.content
 
     @pytest.mark.parametrize(
         "url, params",
@@ -1264,6 +1708,24 @@ class TestRequests:
             )
         assert r.status_code == 200
 
+    @pytest.mark.parametrize("structured", (False, True))
+    def test_multipart_post_with_part_headers(self, httpbin, structured):
+        headers = niquests.Request(headers={"X-Part": "first"}).oheaders if structured else {b"X-Part": b"first"}
+        files = {"file": ("note.txt", b"hello", "text/plain", headers)}
+        r = niquests.post(httpbin("post"), data={"tag": ["foo", "bar"]}, files=files)
+
+        assert r.status_code == 200
+        body = r.json()
+        assert body["form"] == {"tag": ["foo", "bar"]}
+        assert body["files"] == {"file": "hello"}
+        assert b"X-Part: first\r\n" in r.request.body
+        assert "X-Part" not in body["headers"]
+
+    def test_multipart_invalid_part_header_name(self, httpbin):
+        files = {"file": ("note.txt", b"hello", "text/plain", {b"X-\xff": b"value"})}
+        with pytest.raises(ValueError, match="non-decodable headers"):
+            niquests.post(httpbin("post"), files=files)
+
     def test_unicode_multipart_post_fieldnames(self, httpbin):
         filename = os.path.splitext(__file__)[0] + ".py"
         with open(filename, "rb") as f:
@@ -1329,6 +1791,20 @@ class TestRequests:
         r = niquests.Request("GET", httpbin(), hooks={"response": hook})
         prep = s.prepare_request(r)
         s.send(prep)
+
+    @pytest.mark.parametrize("missing", ["request", "session"])
+    def test_merge_hooks_with_none(self, httpbin, missing):
+        calls = []
+        with Session() as s:
+            request = niquests.Request("GET", httpbin("get"))
+            if missing == "request":
+                request.hooks = None
+                s.hooks["response"].append(calls.append)
+            else:
+                s.hooks = None
+                request.hooks["response"].append(calls.append)
+            response = s.send(s.prepare_request(request))
+            assert calls == [response]
 
     def test_session_hooks_are_used_with_no_request_hooks(self, httpbin):
         def hook(*args, **kwargs):
@@ -1413,6 +1889,29 @@ class TestRequests:
 
         assert hasattr(resp, "hook_working")
 
+    @pytest.mark.parametrize("prepared", (False, True))
+    def test_register_unknown_hook(self, httpbin, prepared):
+        req = niquests.Request("GET", httpbin("get"))
+        if prepared:
+            req = req.prepare()
+        with pytest.raises(ValueError, match="Unsupported event"):
+            req.register_hook("unknown", repr)
+
+    @pytest.mark.parametrize("prepared", (False, True))
+    def test_deregister_hook(self, httpbin, prepared):
+        def hook(request, **kwargs):
+            request.headers["X-Removed"] = "yes"
+
+        req = niquests.Request("GET", httpbin("headers"), hooks={"pre_request": hook})
+        if prepared:
+            req = req.prepare()
+
+        assert req.deregister_hook("pre_request", hook) is True
+        assert req.deregister_hook("pre_request", hook) is False
+        with niquests.Session() as s:
+            r = s.send(req if prepared else req.prepare())
+        assert "X-Removed" not in r.json()["headers"]
+
     def test_prepared_from_session(self, httpbin):
         class DummyAuth(niquests.auth.AuthBase):
             def __call__(self, r):
@@ -1446,7 +1945,8 @@ class TestRequests:
         )
         assert resp.cookies.get("cookie") == "value"
 
-    def test_links(self):
+    @pytest.mark.parametrize("binary", (False, True))
+    def test_links(self, binary):
         r = niquests.Response()
         r.headers = {
             "cache-control": "public, max-age=60, s-maxage=60",
@@ -1470,6 +1970,8 @@ class TestRequests:
             "x-ratelimit-limit": "60",
             "x-ratelimit-remaining": "57",
         }
+        if binary:
+            r.headers["link"] = r.headers["link"].encode()
         assert r.links["next"]["rel"] == "next"
 
     def test_cookie_parameters(self):
@@ -1483,6 +1985,7 @@ class TestRequests:
         jar.set(key, value, secure=secure, domain=domain, rest=rest)
 
         assert len(jar) == 1
+        assert not jar.multiple_domains()
         assert "some_cookie" in jar
 
         cookie = list(jar)[0]
@@ -1638,9 +2141,15 @@ class TestRequests:
         total_seconds = (td.microseconds + (td.seconds + td.days * 24 * 3600) * 10**6) / 10**6
         assert total_seconds > 0.0
 
-    def test_empty_response_has_content_none(self):
+    def test_empty_response(self):
         r = niquests.Response()
         assert r.content is None
+        assert r.conn_info is None
+        assert r.ocsp_verified is None
+        assert not r.oheaders
+        assert not r.otrailers
+        assert r.raise_for_status() is r
+        assert repr(r) == "<Response Dummy [None]>"
 
     def test_response_is_iterable(self):
         r = niquests.Response()
@@ -1695,24 +2204,24 @@ class TestRequests:
             r.raise_for_status()
         assert reason in e.value.args[0]
 
-    def test_response_chunk_size_type(self):
+    @pytest.mark.parametrize("iterator", (niquests.Response.iter_content, niquests.Response.iter_raw))
+    def test_response_chunk_size_type(self, iterator):
         """Ensure that chunk_size is passed as None or an integer, otherwise
         raise a TypeError.
         """
         r = niquests.Response()
-        r.raw = io.BytesIO(b"the content")
-        chunks = r.iter_content(1)
-        assert all(len(chunk) == 1 for chunk in chunks)
+        r.raw = io.BytesIO(b"abc")
+        assert list(iterator(r, 1)) == [b"a", b"b", b"c"]
 
         r = niquests.Response()
         r.raw = io.BytesIO(b"the content")
-        chunks = r.iter_content(None)
+        chunks = iterator(r, None)
         assert list(chunks) == [b"the content"]
 
         r = niquests.Response()
         r.raw = io.BytesIO(b"the content")
         with pytest.raises(TypeError):
-            chunks = r.iter_content("1024")
+            iterator(r, "1024")
 
     @pytest.mark.parametrize(
         "exception, args, expected",
@@ -1733,8 +2242,10 @@ class TestRequests:
         with pytest.raises(expected):
             next(r.iter_content(1024))
 
-    def test_request_and_response_are_pickleable(self, httpbin):
-        r = niquests.get(httpbin("get"))
+    @pytest.mark.parametrize("stream", (False, True))
+    def test_request_and_response_are_pickleable(self, httpbin, stream):
+        r = niquests.get(httpbin("get"), stream=stream)
+        assert not r.otrailers
 
         # verify we can pickle the original request
         assert pickle.loads(pickle.dumps(r.request))
@@ -1744,6 +2255,39 @@ class TestRequests:
         pr = pickle.loads(pickle.dumps(r))
         assert r.request.url == pr.request.url
         assert r.request.headers == pr.request.headers
+        assert pr.raw is None
+        assert pr.oheaders.content_type == r.oheaders.content_type
+        assert not pr.otrailers
+        assert pr.json()["url"] == r.url
+
+    def test_unpickle_response_without_trailers(self):
+        # Older pickles did not include the trailers mapping.
+        state = niquests.Response().__getstate__()
+        state.pop("trailers", None)
+        r = niquests.Response.__new__(niquests.Response)
+        r.__setstate__(state)
+        assert not r.trailers
+        assert not r.otrailers
+
+    @pytest.mark.asyncio
+    async def test_async_response_pickling(self, httpbin):
+        async with await niquests.aget(httpbin("get"), stream=True) as r:
+            with pytest.raises(TypeError, match=r"await response\.content"):
+                pickle.dumps(r)
+
+            content = await r.content
+            pr = pickle.loads(pickle.dumps(r))
+
+        assert pr.raw is None
+        assert await pr.content == content
+        assert (await pr.json())["url"] == r.url
+
+    @pytest.mark.asyncio
+    async def test_async_response_pickling_after_iteration(self, httpbin):
+        async with await niquests.aget(httpbin("get"), stream=True) as r:
+            assert [chunk async for chunk in await r.iter_content(128)]
+            with pytest.raises(TypeError, match=r"await response\.content"):
+                pickle.dumps(r)
 
     def test_prepared_request_is_pickleable(self, httpbin):
         p = niquests.Request("GET", httpbin("get")).prepare()
@@ -1807,14 +2351,108 @@ class TestRequests:
         assert error.response == response
 
     def test_session_pickling(self, httpbin):
-        r = niquests.Request("GET", httpbin("get"))
-        s = niquests.Session()
+        with niquests.Session(base_url=httpbin(), headers={"X-Test": "pickle"}, auth=("user", "pass")) as s:
+            s.get("/cookies/set?foo=bar", allow_redirects=False)
+            s.quic_cache_layer.add_domain("example.test", alt_port=8443)
+            s.quic_cache_layer.exclude_domain("excluded.test")
+            data = pickle.dumps(s)
 
-        s = pickle.loads(pickle.dumps(s))
-        s.proxies = getproxies()
+        with pickle.loads(data) as s:
+            r = s.send(s.prepare_request(niquests.Request("GET", "/headers")))
+            self._check_pickled_session(s, r)
 
-        r = s.send(r.prepare())
+    @pytest.mark.asyncio
+    async def test_async_session_pickling(self, httpbin):
+        async with niquests.AsyncSession(base_url=httpbin(), headers={"X-Test": "pickle"}, auth=("user", "pass")) as s:
+            await s.get("/cookies/set?foo=bar", allow_redirects=False)
+            s.quic_cache_layer.add_domain("example.test", alt_port=8443)
+            s.quic_cache_layer.exclude_domain("excluded.test")
+            data = pickle.dumps(s)
+
+        async with pickle.loads(data) as s:
+            r = await s.get("/headers")
+            self._check_pickled_session(s, r)
+
+    def _check_pickled_session(self, s, r):
         assert r.status_code == 200
+        headers = r.json()["headers"]
+        assert headers["X-Test"] == "pickle"
+        assert headers["Authorization"] == "Basic dXNlcjpwYXNz"
+        assert headers["Cookie"] == "foo=bar"
+
+        cache = s.quic_cache_layer
+        assert cache["example.test", 443] == ("example.test", 8443)
+        cache.add_domain("excluded.test")
+        assert ("excluded.test", 443) not in cache
+        cache.add_domain("excluded.test", port=8443)
+        assert cache["excluded.test", 8443] == ("excluded.test", 8443)
+
+        # Removing a cached domain also excludes it from future additions.
+        del cache["example.test", 443]
+        cache.add_domain("example.test")
+        assert ("example.test", 443) not in cache
+
+    def test_session_pickled_without_json_encoder(self, httpbin):
+        with niquests.Session() as s:
+            state = s.__getstate__()
+        del state["json_encoder"]
+        restored = niquests.Session.__new__(niquests.Session)
+        restored.__setstate__(state)
+        with restored:
+            r = restored.post(httpbin("post"), json={"value": 42})
+            assert r.json()["json"] == {"value": 42}
+
+    @pytest.mark.asyncio
+    async def test_async_session_pickled_without_json_encoder(self, httpbin):
+        async with niquests.AsyncSession() as s:
+            state = s.__getstate__()
+        del state["json_encoder"]
+        restored = niquests.AsyncSession.__new__(niquests.AsyncSession)
+        restored.__setstate__(state)
+        async with restored:
+            r = await restored.post(httpbin("post"), json={"value": 42})
+            assert r.json()["json"] == {"value": 42}
+
+    @pytest.mark.asyncio
+    async def test_deprecated_max_in_flight_multiplexed(self):
+        with pytest.warns(DeprecationWarning, match="max_in_flight_multiplexed is deprecated"):
+            adapter = HTTPAdapter(max_in_flight_multiplexed=1)
+        adapter.close()
+        with pytest.warns(DeprecationWarning, match="max_in_flight_multiplexed is deprecated"):
+            async_adapter = AsyncHTTPAdapter(max_in_flight_multiplexed=1)
+        await async_adapter.close()
+
+    def test_legacy_adapter_send(self, httpbin):
+        # The module name test_requests must not be mistaken for requests.adapters.
+        class LegacyAdapter(HTTPAdapter):
+            def send(self, request, stream=False, timeout=None, verify=True, cert=None, proxies=None):
+                return super().send(request, stream, timeout, verify, cert, proxies)
+
+        with Session() as s:
+            adapter = LegacyAdapter()
+            s.mount(httpbin(), adapter)
+            with s.post(httpbin("post"), data=b"payload", stream=True, timeout=5) as r:
+                assert r.connection is adapter
+                assert r.json()["data"] == "payload"
+
+    def test_adapter_pickling(self, httpbin):
+        retry = urllib3.util.Retry(total=1, status_forcelist=[503])
+        with niquests.Session(retries=retry, disable_http2=True, disable_http3=True) as s:
+            adapter = pickle.loads(pickle.dumps(s.get_adapter(httpbin())))
+            s.mount(httpbin(), adapter)
+            assert s.get(httpbin("get")).connection is adapter
+            with pytest.raises(RetryError):
+                s.get(httpbin("status/503"))
+
+    @pytest.mark.asyncio
+    async def test_async_adapter_pickling(self, httpbin):
+        retry = urllib3.util.Retry(total=1, status_forcelist=[503])
+        async with niquests.AsyncSession(retries=retry, disable_http2=True, disable_http3=True) as s:
+            adapter = pickle.loads(pickle.dumps(s.get_adapter(httpbin())))
+            s.mount(httpbin(), adapter)
+            assert (await s.get(httpbin("get"))).connection is adapter
+            with pytest.raises(RetryError):
+                await s.get(httpbin("status/503"))
 
     def test_fixes_1329(self, httpbin):
         """Ensure that header updates are done case-insensitively."""
@@ -1873,6 +2511,19 @@ class TestRequests:
         s2.mount("https://", HTTPAdapter())
         assert "http://" in s2.adapters
         assert "https://" in s2.adapters
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("scheme, prefix", [("ws", "http://"), ("wss", "https://")])
+    async def test_websocket_without_http_adapter(self, scheme, prefix):
+        url = f"{scheme}://example.test/"
+        with Session() as s:
+            s.adapters.pop(prefix).close()
+            with pytest.raises(InvalidSchema, match=r"pip install niquests\[ws\]"):
+                s.get(url)
+        async with niquests.AsyncSession() as s:
+            await s.adapters.pop(prefix).close()
+            with pytest.raises(InvalidSchema, match=r"pip install niquests\[ws\]"):
+                await s.get(url)
 
     def test_session_get_adapter_prefix_matching(self):
         prefix = "https://example.com"
@@ -2284,6 +2935,16 @@ class TestRequests:
         assert r.status_code == 200
         assert "application/json" in r.request.headers["Content-Type"]
         assert {"life": 42} == r.json()["json"]
+
+    def test_post_pre_encoded_json(self, httpbin):
+        payload = b'{"life":  42}'
+        r = niquests.post(httpbin("post"), json=payload)
+
+        assert r.status_code == 200
+        body = r.json()
+        assert body["data"] == payload.decode()
+        assert body["json"] == {"life": 42}
+        assert "application/json" in body["headers"]["Content-Type"]
 
     def test_json_param_post_should_not_override_data_param(self, httpbin):
         r = niquests.Request(
@@ -3168,10 +3829,34 @@ class TestPreparingURLs:
         p = r.prepare()
         assert p.url == expected
 
-    def test_post_json_nan(self, httpbin):
-        data = {"foo": float("nan")}
-        with pytest.raises(niquests.exceptions.InvalidJSONError):
+    @pytest.mark.parametrize("data", ({"foo": float("nan")}, float("inf"), {"items": [None, (1, float("-inf"))]}))
+    def test_post_json_nan(self, httpbin, data):
+        with pytest.raises(niquests.exceptions.InvalidJSONError) as exc:
             niquests.post(httpbin("post"), json=data)
+        assert exc.value.request.url == httpbin("post")
+
+    def test_post_json_null(self, httpbin):
+        data = {"items": [None, "null", "NaN", 1.5]}
+        r = niquests.post(httpbin("post"), json=data)
+        assert r.json()["json"] == data
+
+    def test_post_meteorjson_dataclass(self, httpbin):
+        pytest.importorskip("meteorjson")
+        from dataclasses import dataclass
+        from enum import Enum
+
+        class Reading(Enum):
+            MISSING = None
+            INVALID = float("nan")
+
+        @dataclass
+        class Sample:
+            reading: Reading
+
+        r = niquests.post(httpbin("post"), json=Sample(Reading.MISSING))
+        assert r.json()["json"] == {"reading": None}
+        with pytest.raises(niquests.exceptions.InvalidJSONError):
+            niquests.post(httpbin("post"), json=Sample(Reading.INVALID))
 
     @pytest.mark.parametrize("encoded", [b'{"id":2}', '{"id":2}'])
     def test_session_json_encoder(self, encoded):
@@ -3210,26 +3895,6 @@ class TestPreparingURLs:
 
         assert session_cls.call_args[1]["json_encoder"] is encoder
         assert session_cls.call_args[1]["tls_configuration"] is tls_configuration
-
-    @pytest.mark.xfail
-    def test_json_decode_compatibility(self, httpbin):
-        r = niquests.get(httpbin("bytes/20"))
-        with pytest.raises(niquests.exceptions.JSONDecodeError) as excinfo:
-            r.json()
-        assert isinstance(excinfo.value, RequestException)
-        assert isinstance(excinfo.value, JSONDecodeError)
-        # todo: werkzeug/httpbin bug with bytes output.
-        assert r.text is None
-        assert excinfo.value.doc == ""
-
-    @pytest.mark.xfail
-    def test_json_decode_persists_doc_attr(self, httpbin):
-        r = niquests.get(httpbin("bytes/20"))
-        with pytest.raises(niquests.exceptions.JSONDecodeError) as excinfo:
-            r.json()
-        # todo: werkzeug/httpbin bug with bytes output.
-        assert excinfo.value.doc == ""
-        assert r.text is None
 
     def test_http_version_forwarded(self, httpbin):
         r = niquests.get(httpbin("get"))

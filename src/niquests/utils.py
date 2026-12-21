@@ -16,6 +16,7 @@ import ipaddress
 import os
 import re
 import socket
+import stat
 import struct
 import sys
 import tempfile
@@ -33,6 +34,11 @@ from urllib.request import (  # type: ignore[attr-defined]  # type: ignore[attr-
     proxy_bypass_environment,
 )
 from urllib.request import parse_http_list as _parse_list_header
+
+try:
+    import gzip
+except ImportError:
+    gzip = None  # type: ignore[assignment]
 
 if sys.platform != "emscripten":
     import wassima
@@ -154,6 +160,13 @@ def super_len(o: typing.Any) -> int:
         total_length = o.len
 
     elif hasattr(o, "fileno"):
+        # A gzip reader exposes the compressed file descriptor. Seeking to the
+        # decoded end would consume the stream. Check aiofiles and text wrappers too.
+        stream = getattr(o, "_file", o)
+        stream = getattr(stream, "buffer", stream)
+        if gzip is not None and isinstance(getattr(stream, "raw", stream), gzip.GzipFile):
+            return 0
+
         try:
             fileno = o.fileno()
         except (io.UnsupportedOperation, AttributeError):
@@ -162,7 +175,9 @@ def super_len(o: typing.Any) -> int:
             # `Tarfile.extractfile()`, per issue 5229.
             pass
         else:
-            total_length = os.fstat(fileno).st_size
+            info = os.fstat(fileno)
+            # A pipe's current buffer size says nothing about the complete body.
+            total_length = info.st_size if stat.S_ISREG(info.st_mode) else 0
 
     if hasattr(o, "tell") and not iscoroutinefunction(o.tell):
         try:
@@ -231,7 +246,7 @@ def get_netrc_auth(url: str | None, raise_errors: bool = False) -> tuple[str, st
     except OSError as e:
         if raise_errors:
             raise OSError("Problem accessing or reading the netrc file") from e
-    except AttributeError as e:
+    except AttributeError as e:  # Defensive: unexpected failure inside the netrc parser.
         if raise_errors:
             raise RuntimeError("Unexpected error while retrieving netrc authenticators") from e
     return None
@@ -756,7 +771,7 @@ def should_bypass_proxies(url: str, no_proxy: str | None) -> bool:
         # parsed.hostname can be `None` in cases such as a file URI.
         try:
             bypass = proxy_bypass(parsed.hostname)
-        except (TypeError, socket.gaierror):
+        except (TypeError, socket.gaierror):  # Defensive: The system proxy lookup can fail for a host.
             bypass = False
 
     if bypass:
@@ -819,8 +834,8 @@ def select_proxy(url: str, proxies: typing.Mapping[str, str | None] | None) -> s
         else:
             parent_scheme = extension_class.scheme_to_http_scheme(maybe_extension_scheme)
 
-            proxy_keys.append(parent_scheme)
             proxy_keys.append(parent_scheme + "://" + urlparts.hostname)
+            proxy_keys.append(parent_scheme)
 
     proxy = None
     for proxy_key in proxy_keys:
@@ -961,14 +976,8 @@ def get_auth_from_url(url: str) -> tuple[str, str]:
     if not parsed.auth or ":" not in parsed.auth:
         return "", ""
 
-    username, password = tuple(parsed.auth.split(":", 1))
-
-    try:
-        auth = (unquote(username), unquote(password))  # type: ignore[arg-type]
-    except (AttributeError, TypeError):
-        auth = ("", "")
-
-    return auth
+    username, password = parsed.auth.split(":", 1)
+    return unquote(username), unquote(password)
 
 
 def urldefragauth(url: str) -> str:
@@ -986,11 +995,20 @@ def urldefragauth(url: str) -> str:
     return urlunparse((scheme, netloc, path, params, query, ""))
 
 
+def _get_body_seek(body: typing.Any) -> typing.Callable[..., typing.Any] | None:
+    # On Windows, seek() on a pipe can succeed without rewinding the stream.
+    if sys.platform == "win32" and hasattr(body, "fileno"):
+        with contextlib.suppress(AttributeError, OSError, TypeError, ValueError):
+            if stat.S_ISFIFO(os.fstat(body.fileno()).st_mode):
+                return None
+    return getattr(body, "seek", None)
+
+
 def rewind_body(prepared_request: PreparedRequest) -> None:
     """Move file pointer back to its recorded starting position
     so it can be read again on redirect.
     """
-    body_seek = getattr(prepared_request.body, "seek", None)
+    body_seek = _get_body_seek(prepared_request.body)
     if body_seek is not None and isinstance(prepared_request._body_position, int):
         try:
             body_seek(prepared_request._body_position)
@@ -1002,7 +1020,7 @@ def rewind_body(prepared_request: PreparedRequest) -> None:
 
 async def arewind_body(prepared_request: PreparedRequest) -> None:
     """Async counterpart of rewind_body."""
-    body_seek = getattr(prepared_request.body, "seek", None)
+    body_seek = _get_body_seek(prepared_request.body)
     if body_seek is not None and isinstance(prepared_request._body_position, int):
         try:
             await body_seek(prepared_request._body_position)
@@ -1174,10 +1192,7 @@ def _deepcopy_ci(o: ConnectionInfo | None) -> ConnectionInfo | None:
         return None
 
     n = ConnectionInfo()
-
-    for attr, val in vars(o).items():
-        setattr(n, attr, val)
-
+    vars(n).update(vars(o))
     return n
 
 
@@ -1204,18 +1219,16 @@ def urljoin_safe(base: str, url: str) -> str:
     if not scheme or scheme in uses_relative:
         return urljoin(base, url)
 
+    # Check before joining so an explicit HTTPS target keeps its own scheme.
+    if urlparse(url).scheme:
+        return url
+
     # The scheme is always a literal prefix of ``base``; swap it for one that
     # urljoin understands.
     temp = "https" + base[len(scheme) :]
     joined = urljoin(temp, url)
 
-    # Only restore the scheme when the join produced a relative resolution.
-    # An absolute target (e.g. ``mailto:``, ``data:``) keeps its own scheme and
-    # must pass through untouched.
-    if joined.startswith("https://"):
-        return scheme + joined[len("https") :]
-
-    return joined
+    return scheme + joined[len("https") :]
 
 
 def is_ocsp_capable(conn_info: ConnectionInfo | None) -> bool:
@@ -1345,18 +1358,18 @@ def wrap_extension_for_http(
             except (ProtocolError, OSError) as err:
                 raise ConnectionError(err)
             except ClosedPoolError as e:
-                raise ConnectionError(e)
+                raise ConnectionError(e)  # Defensive: Open streams need no pool checkout.
             except _ProxyError as e:
-                raise ProxyError(e)
+                raise ProxyError(e)  # Defensive: The proxy is already connected.
             except (_SSLError, _HTTPError) as e:
                 if isinstance(e, _SSLError):
                     raise RequestsSSLError(e)
                 elif isinstance(e, ReadTimeoutError):
                     raise ReadTimeout(e)
-                elif isinstance(e, _InvalidHeader):
+                elif isinstance(e, _InvalidHeader):  # Defensive: No HTTP headers are parsed here.
                     raise InvalidHeader(e)
                 else:
-                    raise
+                    raise  # Defensive: Third-party extensions may raise other HTTP errors.
 
         def close(self) -> None:
             try:
@@ -1364,18 +1377,18 @@ def wrap_extension_for_http(
             except (ProtocolError, OSError) as err:
                 raise ConnectionError(err)
             except ClosedPoolError as e:
-                raise ConnectionError(e)
+                raise ConnectionError(e)  # Defensive: Open streams need no pool checkout.
             except _ProxyError as e:
-                raise ProxyError(e)
+                raise ProxyError(e)  # Defensive: The proxy is already connected.
             except (_SSLError, _HTTPError) as e:
                 if isinstance(e, _SSLError):
-                    raise RequestsSSLError(e)
+                    raise RequestsSSLError(e)  # Defensive: TLS shutdown can fail during extension close.
                 elif isinstance(e, ReadTimeoutError):
                     raise ReadTimeout(e)
-                elif isinstance(e, _InvalidHeader):
+                elif isinstance(e, _InvalidHeader):  # Defensive: No HTTP headers are parsed here.
                     raise InvalidHeader(e)
                 else:
-                    raise
+                    raise  # Defensive: Third-party extensions may raise other HTTP errors.
 
     return _WrappedExtensionFromHTTP
 
@@ -1438,18 +1451,18 @@ def async_wrap_extension_for_http(
             except (ProtocolError, OSError) as err:
                 raise ConnectionError(err)
             except ClosedPoolError as e:
-                raise ConnectionError(e)
+                raise ConnectionError(e)  # Defensive: Open streams need no pool checkout.
             except _ProxyError as e:
-                raise ProxyError(e)
+                raise ProxyError(e)  # Defensive: The proxy is already connected.
             except (_SSLError, _HTTPError) as e:
                 if isinstance(e, _SSLError):
                     raise RequestsSSLError(e)
                 elif isinstance(e, ReadTimeoutError):
                     raise ReadTimeout(e)
-                elif isinstance(e, _InvalidHeader):
+                elif isinstance(e, _InvalidHeader):  # Defensive: No HTTP headers are parsed here.
                     raise InvalidHeader(e)
                 else:
-                    raise
+                    raise  # Defensive: Third-party extensions may raise other HTTP errors.
 
         async def close(self) -> None:
             try:
@@ -1457,18 +1470,18 @@ def async_wrap_extension_for_http(
             except (ProtocolError, OSError) as err:
                 raise ConnectionError(err)
             except ClosedPoolError as e:
-                raise ConnectionError(e)
+                raise ConnectionError(e)  # Defensive: Open streams need no pool checkout.
             except _ProxyError as e:
-                raise ProxyError(e)
+                raise ProxyError(e)  # Defensive: The proxy is already connected.
             except (_SSLError, _HTTPError) as e:
                 if isinstance(e, _SSLError):
-                    raise RequestsSSLError(e)
+                    raise RequestsSSLError(e)  # Defensive: TLS shutdown can fail during extension close.
                 elif isinstance(e, ReadTimeoutError):
                     raise ReadTimeout(e)
-                elif isinstance(e, _InvalidHeader):
+                elif isinstance(e, _InvalidHeader):  # Defensive: No HTTP headers are parsed here.
                     raise InvalidHeader(e)
                 else:
-                    raise
+                    raise  # Defensive: Third-party extensions may raise other HTTP errors.
 
     return _AsyncWrappedExtensionFromHTTP
 
@@ -1479,6 +1492,10 @@ def is_cancelled_error_root_cause(exc: BaseException) -> bool:
     while cur and cur not in seen:
         if isinstance(cur, asyncio.CancelledError):
             return True
+        # asyncio enforces a deadline by cancelling the pending operation.
+        # Stop here so the internal cancellation cannot hide a request timeout.
+        if isinstance(cur, (TimeoutError, asyncio.TimeoutError)):
+            return False
         seen.add(cur)
         cur = cur.__cause__ or cur.__context__
     return False
@@ -1535,7 +1552,7 @@ def _can_support_wasi_native() -> bool:
 
     try:
         major, minor, patch = (int(part) for part in urllib3_version.split(".")[:3])
-    except (ValueError, TypeError):
+    except (ValueError, TypeError):  # Defensive: unexpected version string
         return False
 
     return (major, minor, patch) >= (2, 24, 900)

@@ -126,7 +126,7 @@ class CaseInsensitiveDict(MutableMapping, typing.Generic[_KT, _VT]):
 
     def lower_items(self) -> typing.Iterator[tuple[_KT, _VT]]:
         """Like iteritems(), but with all lowercase keys."""
-        return ((lowerkey, keyval[1]) for (lowerkey, keyval) in self._store.items())  # type: ignore[misc]
+        return ((key.lower(), self[key]) for key in self)  # type: ignore[misc]
 
     def items(self) -> typing.Iterator[tuple[_KT, _VT]]:  # type: ignore[override]
         for k in self._store:
@@ -232,7 +232,7 @@ class SharableLimitedDict(typing.MutableMapping):
 
     def __setitem__(self, key, value):
         with self._lock:
-            if self._max_size and len(self._store) >= self._max_size:
+            if self._max_size and len(self._store) >= self._max_size and key not in self._store:
                 self._store.popitem()
 
             self._store[key] = value
@@ -246,6 +246,13 @@ class QuicSharedCache(SharableLimitedDict):
     def __init__(self, max_size: int | None) -> None:
         super().__init__(max_size)
         self._exclusion_store: typing.MutableMapping[typing.Any, typing.Any] = {}
+
+    def __getstate__(self) -> dict[str, typing.Any]:
+        return {**super().__getstate__(), "_exclusion_store": self._exclusion_store}
+
+    def __setstate__(self, state: dict[str, typing.Any]) -> None:
+        super().__setstate__(state)
+        self._exclusion_store = state.get("_exclusion_store", {})
 
     def add_domain(self, host: str, port: int | None = None, alt_port: int | None = None) -> None:
         if port is None:
@@ -266,7 +273,7 @@ class QuicSharedCache(SharableLimitedDict):
             if key in self._exclusion_store:
                 return
 
-            if self._max_size and len(self._store) >= self._max_size:
+            if self._max_size and len(self._store) >= self._max_size and key not in self._store:
                 self._store.popitem()
 
             self._store[key] = value
@@ -285,9 +292,8 @@ class AsyncQuicSharedCache(QuicSharedCache):
         self._lock = DummyLock()
 
     def __setstate__(self, state: dict[str, typing.Any]) -> None:
+        super().__setstate__(state)
         self._lock = DummyLock()
-        self._store = state["_store"]
-        self._max_size = state["_max_size"]
 
 
 class DummyLock:

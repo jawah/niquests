@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import pickle
 
 import niquests
 from niquests.adapters import AsyncHTTPAdapter
@@ -17,6 +18,12 @@ async def test_capabilities_and_adapter_selection() -> None:
         assert not capabilities.HAS_WASI_P3_HTTP
         assert capabilities.HAS_WASI_TLS_SUPPORT
         assert isinstance(session.get_adapter(HTTPS_URL), AsyncHTTPAdapter)
+        data = pickle.dumps(session)
+    async with pickle.loads(data) as restored:
+        assert isinstance(restored.get_adapter(HTTPS_URL), AsyncHTTPAdapter)
+        response = await restored.get("https://localhost:4443/get")
+        assert response.status_code == 200
+        assert response.raw.version == 20
 
 
 async def test_https_http2_and_concurrency() -> None:

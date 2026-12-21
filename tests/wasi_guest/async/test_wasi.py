@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import pickle
 
 import pytest
 from edge_cases import run_async_edges
@@ -22,10 +23,14 @@ def _httpbin_target():
 
 async def test_buffered_get() -> None:
     http_origin, _, _ = _httpbin_target()
-    async with niquests.AsyncSession() as session:
+    async with niquests.AsyncSession(base_url=http_origin) as session:
         response = await session.get(f"{http_origin}/get")
         assert response.status_code == 200
         assert response.json()["url"] == f"{http_origin}/get"
+        data = pickle.dumps(session)
+    async with pickle.loads(data) as restored:
+        assert restored.get_adapter("http://") is restored.get_adapter("https://")
+        assert (await restored.get("/get")).json()["url"] == f"{http_origin}/get"
 
 
 async def test_request_options_timeout() -> None:

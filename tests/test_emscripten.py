@@ -29,6 +29,99 @@ def httpbin_target(request):
     return request.param
 
 
+@pytest.fixture
+def pyodide_origin():
+    """Serve exact event bytes and count requests across Fetch retries."""
+    import gzip
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    attempts = {}
+    release = threading.Event()
+    resume = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_HEAD(self):
+            self.send_response(200)
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Expose-Headers", "*")
+            self.send_header("Content-Length", "100")
+            self.end_headers()
+
+        def do_OPTIONS(self):
+            self.send_response(204)
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Headers", "*")
+            self.end_headers()
+
+        def do_GET(self):
+            attempts[self.path] = attempts.get(self.path, 0) + 1
+            if self.path == "/disconnect":
+                return
+
+            if self.path == "/handshake":
+                release.wait(timeout=4)
+                return
+            if self.path == "/resume":
+                resume.set()
+                self.send_response(204)
+                body = b""
+            elif self.path == "/compressed":
+                self.send_response(200)
+                self.send_header("Content-Encoding", "gzip")
+                body = gzip.compress(b"abc")
+            elif self.path == "/missing":
+                self.send_response(404)
+                body = b"not found"
+            elif self.path == "/release":
+                release.set()
+                self.send_response(204)
+                body = b""
+            elif self.path in ("/stall", "/short"):
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                body = b"x"
+            elif self.path == "/events":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                body = (
+                    b"\xef\xbb\xbfevent: update\r\nid: 42\r\nretry: 1500\r\ndata:  first\r\n\r\n"
+                    b": keepalive\r\n\r\n"
+                    b"ignored: field\r\nid: bad\x00id\r\nretry: invalid\r\ndata:second\r\n\r\n"
+                    b"id:\ndata: a\ndata:\ndata: b\n\ndata: caf\xc3\xa9\r\r"
+                )
+            else:
+                self.send_response(503)
+                body = str(attempts[self.path]).encode()
+
+            self.send_header("Access-Control-Allow-Origin", "*")
+            if self.path != "/compressed":
+                self.send_header("Access-Control-Expose-Headers", "*")
+            # Leave one byte outstanding until the client has read the prefix.
+            interrupted = self.path in ("/stall", "/events", "/short")
+            self.send_header("Content-Length", str(len(body) + int(interrupted)))
+            self.end_headers()
+            if self.path == "/events":
+                # Keep the second byte of é back until the first event has been read.
+                self.wfile.write(body[:-3])
+                resume.wait(timeout=5)
+                body = body[-3:]
+            self.wfile.write(body)
+            if self.path in ("/stall", "/events"):
+                release.wait(timeout=5)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = threading.Thread(target=server.serve_forever, args=(0.05,))
+        thread.start()
+        try:
+            yield f"127.0.0.1:{server.server_port}"
+        finally:
+            resume.set()
+            release.set()
+            server.shutdown()
+            thread.join()
+
+
 # Handle the import safely. If pytest-pyodide is not installed (e.g. checks in IDE),
 # we define a dummy decorator and mock fixtures to avoid NameError/fixture errors.
 try:
@@ -67,6 +160,7 @@ async def _inner_test_sync_basic_get(selenium_jspi, httpbin_target):
             response = s.get(f"{httpbin_target[0]}/get")
             assert response.status_code == 200
             assert "headers" in response.json()
+            assert "PyodideAdapter" in repr(s.get_adapter(response.url))
     finally:
         cov.stop()
         cov.save()
@@ -116,17 +210,20 @@ def test_sync_basic_post(selenium_jspi, httpbin_target):
 
 
 @run_in_pyodide(packages=["micropip"])
-async def _inner_test_sync_streaming_read(selenium_jspi, httpbin_target):
+async def _inner_test_sync_streaming_read(selenium_jspi, httpbin_target, origin):
     import micropip
 
     await micropip.install(["./niquests-0.0.dev0-py3-none-any.whl", "coverage"], deps=True)
 
     import coverage
+    import pytest
+    from js import Promise
 
     cov = coverage.Coverage(source=["niquests"])
     cov.start()
     try:
-        from niquests import Session
+        from niquests import Request, Session
+        from niquests.exceptions import ConnectionError
 
         with Session() as s:
             response = s.get(f"{httpbin_target[0]}/stream/5", stream=True)
@@ -138,6 +235,39 @@ async def _inner_test_sync_streaming_read(selenium_jspi, httpbin_target):
                     chunks.append(chunk)
 
             assert len(chunks) == 5
+
+            url = f"{httpbin_target[0]}/base64/aGVsbG8="
+            response = s.send(Request("GET", url).prepare(), stream=True)
+            assert b"".join(response.raw) == b"hello"
+            assert response.raw.read() == b""
+
+            response = s.get(url, stream=True)
+            assert list(response.raw.stream(2)) == [b"he", b"ll", b"o"]
+            response.close()
+            assert response.raw.read() == b""
+
+            empty = s.get(f"{httpbin_target[0]}/status/204", stream=True)
+            assert empty.raw.read(1) == b""
+            empty.close()
+
+            response = s.get(f"http://{origin}/stall", stream=True)
+            assert response.raw.read(1) == b"x"
+            s.get(f"http://{origin}/release")
+            await Promise.allSettled([response.raw._reader.closed])
+            with pytest.raises(ConnectionError):
+                response.raw.read()
+            response.close()
+            assert response.raw.read() == b""
+
+            with pytest.raises(ConnectionError) as caught:
+                s.get(f"http://{origin}/short")
+            assert caught.value.response.status_code == 200
+            assert not isinstance(caught.value.__cause__, AttributeError)
+
+            # Content-Length can describe compressed bytes even when CORS hides the encoding.
+            compressed = s.get(f"http://{origin}/compressed")
+            assert compressed.content == b"abc"
+            assert s.head(f"http://{origin}/resource").content == b""
     finally:
         cov.stop()
         cov.save()
@@ -145,16 +275,16 @@ async def _inner_test_sync_streaming_read(selenium_jspi, httpbin_target):
         return f.read()
 
 
-def test_sync_streaming_read(selenium_jspi, httpbin_target):
+def test_sync_streaming_read(selenium_jspi, httpbin_target, pyodide_origin):
     """Test streaming response works."""
-    data = _inner_test_sync_streaming_read(selenium_jspi, httpbin_target)
+    data = _inner_test_sync_streaming_read(selenium_jspi, httpbin_target, pyodide_origin)
     if data:
         with open(f".coverage.pyodide.{uuid.uuid4().hex}", "wb") as f:
             f.write(data)
 
 
 @run_in_pyodide(packages=["micropip"])
-async def _inner_test_sync_retry_works(selenium_jspi, httpbin_target):
+async def _inner_test_sync_retry_works(selenium_jspi, httpbin_target, origin):
     import micropip
 
     await micropip.install(["./niquests-0.0.dev0-py3-none-any.whl", "coverage"], deps=True)
@@ -164,11 +294,38 @@ async def _inner_test_sync_retry_works(selenium_jspi, httpbin_target):
     cov = coverage.Coverage(source=["niquests"])
     cov.start()
     try:
-        from niquests import Session
+        import js
+        import pytest
+        from niquests.packages.urllib3.exceptions import MaxRetryError
+
+        from niquests import RetryConfiguration, Session
+        from niquests.exceptions import ConnectionError, ConnectTimeout
 
         with Session(retries=3) as s:
             response = s.get(f"{httpbin_target[0]}/get")
             assert response.status_code == 200
+
+        retries = RetryConfiguration(total=1, status_forcelist=[503], raise_on_status=False)
+        with Session(retries=retries) as s:
+            response = s.get(f"http://{origin}/unavailable", timeout=(5, 5))
+            assert response.status_code == 503
+            assert response.content == b"2"
+
+        with Session(retries=retries.new(raise_on_status=True)) as s:
+            with pytest.raises(MaxRetryError, match="503"):
+                s.get(f"http://{origin}/exhausted", timeout=(5, 5, 10))
+            with pytest.raises(MaxRetryError, match="Failed to fetch"):
+                s.get(f"http://{origin}/disconnect")
+
+        with Session(retries=False) as s:
+            with pytest.raises(ConnectionError, match="SSE connection"):
+                s.get(f"psse://{origin}/disconnect")
+            with pytest.raises(ConnectionError, match="WebSocket connection"):
+                s.get(f"ws://{origin}/unavailable", timeout=1)
+
+            if hasattr(js, "WebSocket"):
+                with pytest.raises(ConnectTimeout):
+                    s.get(f"ws://{origin}/handshake", timeout=0.5)
     finally:
         cov.stop()
         cov.save()
@@ -176,9 +333,9 @@ async def _inner_test_sync_retry_works(selenium_jspi, httpbin_target):
         return f.read()
 
 
-def test_sync_retry_works(selenium_jspi, httpbin_target):
+def test_sync_retry_works(selenium_jspi, httpbin_target, pyodide_origin):
     """Test that retry mechanism works."""
-    data = _inner_test_sync_retry_works(selenium_jspi, httpbin_target)
+    data = _inner_test_sync_retry_works(selenium_jspi, httpbin_target, pyodide_origin)
     if data:
         with open(f".coverage.pyodide.{uuid.uuid4().hex}", "wb") as f:
             f.write(data)
@@ -201,6 +358,7 @@ async def _inner_test_async_basic_get(selenium, httpbin_target):
             response = await s.get(f"{httpbin_target[0]}/get")
             assert response.status_code == 200
             assert "headers" in response.json()
+            assert "AsyncPyodideAdapter" in repr(s.get_adapter(response.url))
     finally:
         cov.stop()
         cov.save()
@@ -250,17 +408,20 @@ def test_async_basic_post(selenium, httpbin_target):
 
 
 @run_in_pyodide(packages=["micropip"])
-async def _inner_test_async_streaming_read(selenium, httpbin_target):
+async def _inner_test_async_streaming_read(selenium, httpbin_target, origin):
     import micropip
 
     await micropip.install(["./niquests-0.0.dev0-py3-none-any.whl", "coverage"], deps=True)
 
     import coverage
+    import pytest
+    from js import Promise
 
     cov = coverage.Coverage(source=["niquests"])
     cov.start()
     try:
-        from niquests import AsyncSession
+        from niquests import AsyncSession, Request
+        from niquests.exceptions import ConnectionError
 
         async with AsyncSession() as s:
             response = await s.get(f"{httpbin_target[0]}/stream/5", stream=True)
@@ -272,6 +433,44 @@ async def _inner_test_async_streaming_read(selenium, httpbin_target):
                     chunks.append(chunk)
 
             assert len(chunks) == 5
+
+            url = f"{httpbin_target[0]}/base64/aGVsbG8="
+            assert (await s.send(Request("GET", url).prepare())).content == b"hello"
+            response = await s.send(Request("GET", url).prepare(), stream=True)
+            assert b"".join([chunk async for chunk in response.raw]) == b"hello"
+            assert await response.raw.read() == b""
+
+            response = await s.get(url, stream=True)
+            assert [chunk async for chunk in response.raw.stream(2)] == [b"he", b"ll", b"o"]
+            await response.close()
+            assert await response.raw.read() == b""
+
+            empty = await s.get(f"{httpbin_target[0]}/status/204", stream=True)
+            assert await empty.raw.read(1) == b""
+            await empty.close()
+
+            empty = await s.get(f"{httpbin_target[0]}/status/204", stream=True)
+            assert await empty.raw.read() == b""
+            await empty.close()
+
+            response = await s.get(f"http://{origin}/stall", stream=True)
+            assert await response.raw.read(1) == b"x"
+            await s.get(f"http://{origin}/release")
+            await Promise.allSettled([response.raw._reader.closed])
+            with pytest.raises(ConnectionError):
+                await response.raw.read()
+            await response.close()
+            assert await response.raw.read() == b""
+
+            with pytest.raises(ConnectionError) as caught:
+                await s.get(f"http://{origin}/short")
+            assert caught.value.response.status_code == 200
+            assert not isinstance(caught.value.__cause__, AttributeError)
+
+            # Content-Length can describe compressed bytes even when CORS hides the encoding.
+            compressed = await s.get(f"http://{origin}/compressed")
+            assert compressed.content == b"abc"
+            assert (await s.head(f"http://{origin}/resource")).content == b""
     finally:
         cov.stop()
         cov.save()
@@ -279,16 +478,16 @@ async def _inner_test_async_streaming_read(selenium, httpbin_target):
         return f.read()
 
 
-def test_async_streaming_read(selenium, httpbin_target):
+def test_async_streaming_read(selenium, httpbin_target, pyodide_origin):
     """Test async streaming response works."""
-    data = _inner_test_async_streaming_read(selenium, httpbin_target)
+    data = _inner_test_async_streaming_read(selenium, httpbin_target, pyodide_origin)
     if data:
         with open(f".coverage.pyodide.{uuid.uuid4().hex}", "wb") as f:
             f.write(data)
 
 
 @run_in_pyodide(packages=["micropip"])
-async def _inner_test_async_retry_works(selenium, httpbin_target):
+async def _inner_test_async_retry_works(selenium, httpbin_target, origin):
     import micropip
 
     await micropip.install(["./niquests-0.0.dev0-py3-none-any.whl", "coverage"], deps=True)
@@ -298,11 +497,38 @@ async def _inner_test_async_retry_works(selenium, httpbin_target):
     cov = coverage.Coverage(source=["niquests"])
     cov.start()
     try:
-        from niquests import AsyncSession
+        import js
+        import pytest
+        from niquests.packages.urllib3.exceptions import MaxRetryError
+
+        from niquests import AsyncSession, RetryConfiguration
+        from niquests.exceptions import ConnectionError, ConnectTimeout
 
         async with AsyncSession(retries=3) as s:
             response = await s.get(f"{httpbin_target[0]}/get")
             assert response.status_code == 200
+
+        retries = RetryConfiguration(total=1, status_forcelist=[503], raise_on_status=False)
+        async with AsyncSession(retries=retries) as s:
+            response = await s.get(f"http://{origin}/unavailable", timeout=(5, 5))
+            assert response.status_code == 503
+            assert response.content == b"2"
+
+        async with AsyncSession(retries=retries.new(raise_on_status=True)) as s:
+            with pytest.raises(MaxRetryError, match="503"):
+                await s.get(f"http://{origin}/exhausted", timeout=(5, 5, 10))
+            with pytest.raises(MaxRetryError, match="Failed to fetch"):
+                await s.get(f"http://{origin}/disconnect")
+
+        async with AsyncSession(retries=False) as s:
+            with pytest.raises(ConnectionError, match="SSE connection"):
+                await s.get(f"psse://{origin}/disconnect")
+            with pytest.raises(ConnectionError, match="WebSocket connection"):
+                await s.get(f"ws://{origin}/unavailable", timeout=1)
+
+            if hasattr(js, "WebSocket"):
+                with pytest.raises(ConnectTimeout):
+                    await s.get(f"ws://{origin}/handshake", timeout=0.5)
     finally:
         cov.stop()
         cov.save()
@@ -310,9 +536,9 @@ async def _inner_test_async_retry_works(selenium, httpbin_target):
         return f.read()
 
 
-def test_async_retry_works(selenium, httpbin_target):
+def test_async_retry_works(selenium, httpbin_target, pyodide_origin):
     """Test that async retry mechanism works."""
-    data = _inner_test_async_retry_works(selenium, httpbin_target)
+    data = _inner_test_async_retry_works(selenium, httpbin_target, pyodide_origin)
     if data:
         with open(f".coverage.pyodide.{uuid.uuid4().hex}", "wb") as f:
             f.write(data)
@@ -320,7 +546,10 @@ def test_async_retry_works(selenium, httpbin_target):
 
 @run_in_pyodide(packages=["micropip"])
 async def _inner_test_sync_websocket(selenium_jspi, httpbin_target):
+    import asyncio
+
     import micropip
+    from pyodide.ffi import create_once_callable
 
     await micropip.install(["./niquests-0.0.dev0-py3-none-any.whl", "coverage"], deps=True)
 
@@ -355,6 +584,13 @@ async def _inner_test_sync_websocket(selenium_jspi, httpbin_target):
             msg = ext.next_payload()
             assert isinstance(msg, str)
             assert msg == "hello from niquests"
+
+            # Wait for the browser to deliver the echo before asking for it.
+            received = asyncio.Event()
+            ext._ws.addEventListener("message", create_once_callable(lambda _: received.set()), once=True)
+            ext.send_payload("queued")
+            await asyncio.wait_for(received.wait(), timeout=5)
+            assert ext.next_payload() == "queued"
 
             ext.close()
             assert ext.closed is True
@@ -391,10 +627,11 @@ async def _inner_test_sync_websocket_binary(selenium_jspi, httpbin_target):
     cov = coverage.Coverage(source=["niquests"])
     cov.start()
     try:
-        from niquests import Session
+        from niquests import Request, Session
 
         with Session() as s:
-            response = s.get(f"{httpbin_target[1]}/websocket/echo")
+            request = Request("GET", f"{httpbin_target[1]}/websocket/echo").prepare()
+            response = s.send(request)
             assert response.status_code == 101
 
             ext = response.extension
@@ -438,16 +675,24 @@ async def _inner_test_sync_websocket_close_from_server(selenium_jspi, httpbin_ta
     cov = coverage.Coverage(source=["niquests"])
     cov.start()
     try:
+        import pytest
+
         from niquests import Session
 
         with Session() as s:
-            response = s.get(f"{httpbin_target[1]}/websocket/echo")
+            response = s.get(f"{httpbin_target[1]}/websocket/echo?max_fragment_size=4&max_message_size=4")
             ext = response.extension
             assert ext.closed is False
 
-            # Close from our side, then verify state
-            ext.close()
+            ext.send_payload("too long")
+            assert ext.next_payload() is None
             assert ext.closed is True
+            with pytest.raises(OSError, match="closed"):
+                ext.send_payload("x")
+            with pytest.raises(OSError, match="closed"):
+                ext.next_payload()
+            ext.close()
+            assert not ext._proxies
     finally:
         cov.stop()
         cov.save()
@@ -456,7 +701,7 @@ async def _inner_test_sync_websocket_close_from_server(selenium_jspi, httpbin_ta
 
 
 def test_sync_websocket_close_from_server(selenium_jspi, httpbin_target):
-    """Test that close works and state is updated."""
+    """The server closes the socket when a frame exceeds its size limit."""
     data = _inner_test_sync_websocket_close_from_server(selenium_jspi, httpbin_target)
     if data:
         with open(f".coverage.pyodide.{uuid.uuid4().hex}", "wb") as f:
@@ -465,6 +710,8 @@ def test_sync_websocket_close_from_server(selenium_jspi, httpbin_target):
 
 @run_in_pyodide(packages=["micropip"])
 async def _inner_test_async_websocket(selenium, httpbin_target):
+    import asyncio
+
     import micropip
 
     await micropip.install(["./niquests-0.0.dev0-py3-none-any.whl", "coverage"], deps=True)
@@ -481,6 +728,8 @@ async def _inner_test_async_websocket(selenium, httpbin_target):
     cov = coverage.Coverage(source=["niquests"])
     cov.start()
     try:
+        import pytest
+
         from niquests import AsyncSession
 
         async with AsyncSession() as s:
@@ -496,8 +745,23 @@ async def _inner_test_async_websocket(selenium, httpbin_target):
             assert isinstance(msg, str)
             assert msg == "hello from niquests async"
 
+            pending = asyncio.create_task(ext.next_payload())
+            await asyncio.sleep(0)
             await ext.close()
+            assert await asyncio.wait_for(pending, timeout=5) is None
             assert ext.closed is True
+
+            response = await s.get(f"{httpbin_target[1]}/websocket/echo?max_fragment_size=4&max_message_size=4")
+            ext = response.extension
+            await ext.send_payload("too long")
+            assert await ext.next_payload() is None
+            assert ext.closed is True
+            with pytest.raises(OSError, match="closed"):
+                await ext.send_payload("x")
+            with pytest.raises(OSError, match="closed"):
+                await ext.next_payload()
+            await ext.close()
+            assert not ext._proxies
     finally:
         cov.stop()
         cov.save()
@@ -561,19 +825,22 @@ def test_async_websocket_binary(selenium, httpbin_target):
 
 
 @run_in_pyodide(packages=["micropip"])
-async def _inner_test_sync_sse(selenium_jspi, httpbin_target):
+async def _inner_test_sync_sse(selenium_jspi, httpbin_target, origin):
     import micropip
 
     await micropip.install(["./niquests-0.0.dev0-py3-none-any.whl", "coverage"], deps=True)
 
     import coverage
+    from js import Promise
 
     cov = coverage.Coverage(source=["niquests"])
     cov.start()
     try:
+        import pytest
         from niquests.packages.urllib3.contrib.webextensions.sse import ServerSentEvent
 
-        from niquests import Session
+        from niquests import Request, Session
+        from niquests.exceptions import ConnectionError
 
         with Session() as s:
             response = s.get(f"{httpbin_target[2]}/sse?count=3&duration=1")
@@ -593,6 +860,39 @@ async def _inner_test_sync_sse(selenium_jspi, httpbin_target):
 
             assert len(events) >= 1
             assert ext.closed is True
+
+            request = Request("GET", f"psse://{origin}/events").prepare()
+            r = s.send(request)
+            assert r.status_code == 200 and r.headers["Content-Type"] == "text/event-stream"
+            ext = r.extension
+            first = ext.next_payload()
+            assert (first.event, first.data, first.id, first.retry) == ("update", " first", "42", 1500)
+            second = ext.next_payload()
+            assert (second.data, second.id, second.retry) == ("second", "42", None)
+            s.get(f"http://{origin}/resume")
+            third = ext.next_payload()
+            assert (third.data, third.id) == ("a\n\nb", "")
+            fourth = ext.next_payload()
+            assert (fourth.data, fourth.id) == ("café", "")
+            s.get(f"http://{origin}/release")
+            await Promise.allSettled([ext._reader.closed])
+            with pytest.raises(ConnectionError):
+                ext.next_payload()
+            ext.close()
+            ext.close()
+            assert ext.closed
+            with pytest.raises(OSError, match="closed"):
+                ext.next_payload()
+
+            missing = s.get(f"psse://{origin}/missing")
+            assert missing.status_code == 404 and missing.content == b"not found"
+            assert missing.extension is None
+            empty = s.get(f"psse://{origin}/release")
+            assert empty.status_code == 204
+            assert empty.extension.next_payload() is None
+            unread = s.get(f"psse://{origin}/release").extension
+            unread.close()
+            assert unread.closed
     finally:
         cov.stop()
         cov.save()
@@ -600,28 +900,31 @@ async def _inner_test_sync_sse(selenium_jspi, httpbin_target):
         return f.read()
 
 
-def test_sync_sse(selenium_jspi, httpbin_target):
+def test_sync_sse(selenium_jspi, httpbin_target, pyodide_origin):
     """Test sync SSE via pyfetch streaming + manual parsing."""
-    data = _inner_test_sync_sse(selenium_jspi, httpbin_target)
+    data = _inner_test_sync_sse(selenium_jspi, httpbin_target, pyodide_origin)
     if data:
         with open(f".coverage.pyodide.{uuid.uuid4().hex}", "wb") as f:
             f.write(data)
 
 
 @run_in_pyodide(packages=["micropip"])
-async def _inner_test_async_sse(selenium, httpbin_target):
+async def _inner_test_async_sse(selenium, httpbin_target, origin):
     import micropip
 
     await micropip.install(["./niquests-0.0.dev0-py3-none-any.whl", "coverage"], deps=True)
 
     import coverage
+    from js import Promise
 
     cov = coverage.Coverage(source=["niquests"])
     cov.start()
     try:
+        import pytest
         from niquests.packages.urllib3.contrib.webextensions.sse import ServerSentEvent
 
-        from niquests import AsyncSession
+        from niquests import AsyncSession, Request
+        from niquests.exceptions import ConnectionError
 
         async with AsyncSession() as s:
             response = await s.get(f"{httpbin_target[2]}/sse?count=3&duration=1")
@@ -641,6 +944,39 @@ async def _inner_test_async_sse(selenium, httpbin_target):
 
             assert len(events) >= 1
             assert ext.closed is True
+
+            request = Request("GET", f"psse://{origin}/events").prepare()
+            r = await s.send(request)
+            assert r.status_code == 200 and r.headers["Content-Type"] == "text/event-stream"
+            ext = r.extension
+            first = await ext.next_payload()
+            assert (first.event, first.data, first.id, first.retry) == ("update", " first", "42", 1500)
+            second = await ext.next_payload()
+            assert (second.data, second.id, second.retry) == ("second", "42", None)
+            await s.get(f"http://{origin}/resume")
+            third = await ext.next_payload()
+            assert (third.data, third.id) == ("a\n\nb", "")
+            fourth = await ext.next_payload()
+            assert (fourth.data, fourth.id) == ("café", "")
+            await s.get(f"http://{origin}/release")
+            await Promise.allSettled([ext._reader.closed])
+            with pytest.raises(ConnectionError):
+                await ext.next_payload()
+            await ext.close()
+            await ext.close()
+            assert ext.closed
+            with pytest.raises(OSError, match="closed"):
+                await ext.next_payload()
+
+            missing = await s.get(f"psse://{origin}/missing")
+            assert missing.status_code == 404 and missing.content == b"not found"
+            assert missing.extension is None
+            empty = await s.get(f"psse://{origin}/release")
+            assert empty.status_code == 204
+            assert await empty.extension.next_payload() is None
+            unread = (await s.get(f"psse://{origin}/release")).extension
+            await unread.close()
+            assert unread.closed
     finally:
         cov.stop()
         cov.save()
@@ -648,9 +984,9 @@ async def _inner_test_async_sse(selenium, httpbin_target):
         return f.read()
 
 
-def test_async_sse(selenium, httpbin_target):
+def test_async_sse(selenium, httpbin_target, pyodide_origin):
     """Test async SSE via pyfetch streaming + manual parsing."""
-    data = _inner_test_async_sse(selenium, httpbin_target)
+    data = _inner_test_async_sse(selenium, httpbin_target, pyodide_origin)
     if data:
         with open(f".coverage.pyodide.{uuid.uuid4().hex}", "wb") as f:
             f.write(data)
@@ -695,7 +1031,7 @@ def test_sync_sse_send_raises(selenium_jspi, httpbin_target):
 
 
 @run_in_pyodide(packages=["micropip"])
-async def _inner_test_sync_timeout(selenium_jspi, httpbin_target):
+async def _inner_test_sync_timeout(selenium_jspi, httpbin_target, origin):
     import micropip
 
     await micropip.install(["./niquests-0.0.dev0-py3-none-any.whl", "coverage"], deps=True)
@@ -709,7 +1045,18 @@ async def _inner_test_sync_timeout(selenium_jspi, httpbin_target):
         from niquests.packages.urllib3.exceptions import MaxRetryError
 
         from niquests import Session, TimeoutConfiguration
-        from niquests.exceptions import ConnectTimeout
+        from niquests.exceptions import ConnectTimeout, ReadTimeout
+
+        with Session() as s:
+            with pytest.raises(ReadTimeout) as caught:
+                s.get(f"http://{origin}/stall", timeout=0.5)
+            assert caught.value.__cause__ is not None
+            assert caught.value.response.status_code == 200
+            response = s.get(f"http://{origin}/stall", timeout=0.5, stream=True)
+            assert response.raw.read(1) == b"x"
+            with pytest.raises(ReadTimeout):
+                response.raw.read()
+            response.close()
 
         with Session(retries=False) as s:
             with pytest.raises(ConnectTimeout):
@@ -729,16 +1076,16 @@ async def _inner_test_sync_timeout(selenium_jspi, httpbin_target):
         return f.read()
 
 
-def test_sync_timeout(selenium_jspi, httpbin_target):
+def test_sync_timeout(selenium_jspi, httpbin_target, pyodide_origin):
     """Test that timeout raises ConnectTimeout on slow responses."""
-    data = _inner_test_sync_timeout(selenium_jspi, httpbin_target)
+    data = _inner_test_sync_timeout(selenium_jspi, httpbin_target, pyodide_origin)
     if data:
         with open(f".coverage.pyodide.{uuid.uuid4().hex}", "wb") as f:
             f.write(data)
 
 
 @run_in_pyodide(packages=["micropip"])
-async def _inner_test_async_timeout(selenium, httpbin_target):
+async def _inner_test_async_timeout(selenium, httpbin_target, origin):
     import micropip
 
     await micropip.install(["./niquests-0.0.dev0-py3-none-any.whl", "coverage"], deps=True)
@@ -750,9 +1097,22 @@ async def _inner_test_async_timeout(selenium, httpbin_target):
     try:
         import pytest
         from niquests.packages.urllib3.exceptions import MaxRetryError
+        from pyodide.http import pyfetch
 
         from niquests import AsyncSession, TimeoutConfiguration
-        from niquests.exceptions import ConnectTimeout
+        from niquests.exceptions import ConnectTimeout, ReadTimeout
+        from niquests.extensions.pyodide._async import _AsyncPyodideRawIO
+
+        async with AsyncSession() as s:
+            with pytest.raises(ReadTimeout) as caught:
+                await s.get(f"http://{origin}/stall", timeout=0.5)
+            assert caught.value.__cause__ is not None
+            assert caught.value.response.status_code == 200
+            response = await s.get(f"http://{origin}/stall", timeout=0.5, stream=True)
+            assert await response.raw.read(1) == b"x"
+            with pytest.raises(ReadTimeout):
+                await response.raw.read()
+            await response.close()
 
         async with AsyncSession(retries=False) as s:
             with pytest.raises(ConnectTimeout):
@@ -765,6 +1125,16 @@ async def _inner_test_async_timeout(selenium, httpbin_target):
         async with AsyncSession(retries=0) as s:
             with pytest.raises(MaxRetryError):
                 await s.get(f"{httpbin_target[0]}/delay/5", timeout=TimeoutConfiguration(0.5))
+
+        # Exercise the reader timeout independently of the Fetch abort signal.
+        response = await pyfetch(f"http://{origin}/stall")
+        raw = _AsyncPyodideRawIO(response.js_response, timeout=0.5)
+        try:
+            assert await raw.read(1) == b"x"
+            with pytest.raises(ReadTimeout, match="streaming"):
+                await raw.read(1)
+        finally:
+            await raw.close()
     finally:
         cov.stop()
         cov.save()
@@ -772,9 +1142,9 @@ async def _inner_test_async_timeout(selenium, httpbin_target):
         return f.read()
 
 
-def test_async_timeout(selenium, httpbin_target):
+def test_async_timeout(selenium, httpbin_target, pyodide_origin):
     """Test that async timeout raises ConnectTimeout on slow responses."""
-    data = _inner_test_async_timeout(selenium, httpbin_target)
+    data = _inner_test_async_timeout(selenium, httpbin_target, pyodide_origin)
     if data:
         with open(f".coverage.pyodide.{uuid.uuid4().hex}", "wb") as f:
             f.write(data)
@@ -1054,6 +1424,9 @@ async def _inner_test_sync_binary_response(selenium_jspi, httpbin_target):
             assert isinstance(response.content, bytes)
             assert len(response.content) > 100
             assert response.content[:2] == b"\xff\xd8"
+            assert response.raw.read(2) == response.content[:2]
+            assert response.raw.read() == response.content[2:]
+            assert response.raw.read() == b""
     finally:
         cov.stop()
         cov.save()
@@ -1259,8 +1632,8 @@ async def _inner_test_sync_iterable_body(selenium_jspi, httpbin_target):
 
         def body_gen():
             yield b"chunk1"
-            yield b"chunk2"
-            yield b"chunk3"
+            yield bytearray(b"chunk2")
+            yield memoryview(b"c-h-u-n-k-3")[::2]
 
         with Session() as s:
             response = s.post(
@@ -1271,6 +1644,13 @@ async def _inner_test_sync_iterable_body(selenium_jspi, httpbin_target):
             assert response.status_code == 200
             data = response.json()
             assert "Y2h1bmsxY2h1bmsyY2h1bmsz" in data.get("data", "")
+
+            response = s.post(
+                f"{httpbin_target[0]}/post",
+                data=memoryview(b"a-b-c")[::2],
+                headers={"Content-Type": "application/octet-stream"},
+            )
+            assert "YWJj" in response.json()["data"]
     finally:
         cov.stop()
         cov.save()
@@ -1301,8 +1681,8 @@ async def _inner_test_async_iterable_body(selenium, httpbin_target):
 
         def body_gen():
             yield b"chunk1"
-            yield b"chunk2"
-            yield b"chunk3"
+            yield bytearray(b"chunk2")
+            yield memoryview(b"c-h-u-n-k-3")[::2]
 
         async with AsyncSession() as s:
             response = await s.post(
@@ -1313,6 +1693,13 @@ async def _inner_test_async_iterable_body(selenium, httpbin_target):
             assert response.status_code == 200
             data = response.json()
             assert "Y2h1bmsxY2h1bmsyY2h1bmsz" in data.get("data", "")
+
+            response = await s.post(
+                f"{httpbin_target[0]}/post",
+                data=memoryview(b"a-b-c")[::2],
+                headers={"Content-Type": "application/octet-stream"},
+            )
+            assert "YWJj" in response.json()["data"]
     finally:
         cov.stop()
         cov.save()
@@ -1425,8 +1812,8 @@ async def _inner_test_async_async_iterable_body(selenium, httpbin_target):
 
         async def body_gen():
             yield b"chunk1"
-            yield b"chunk2"
-            yield b"chunk3"
+            yield bytearray(b"chunk2")
+            yield memoryview(b"c-h-u-n-k-3")[::2]
 
         async with AsyncSession() as s:
             response = await s.post(

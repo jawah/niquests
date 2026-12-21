@@ -9,7 +9,7 @@ from pyodide.http import pyfetch  # type: ignore[import]
 
 from ..._constant import DEFAULT_RETRIES
 from ...adapters import BaseAdapter
-from ...exceptions import ConnectionError, ConnectTimeout
+from ...exceptions import ConnectionError, ConnectTimeout, ReadTimeout
 from ...models import PreparedRequest, Response
 from ...packages.urllib3.exceptions import MaxRetryError
 from ...packages.urllib3.response import BytesQueueBuffer
@@ -21,6 +21,49 @@ from ...utils import get_encoding_from_headers
 
 if typing.TYPE_CHECKING:
     from ...typing import ProxyType, RetryType, TLSClientCertType, TLSVerifyType
+
+
+def _body_length(fetch: typing.Any, headers: typing.Mapping[str, str], method: str | None = None) -> int | None:
+    length = headers.get("content-length")
+    if not length or not length.isdecimal() or method == "HEAD" or fetch.status in (204, 205, 304):
+        return None
+
+    # Fetch decodes content codings. CORS can expose the wire length while hiding
+    # Content-Encoding, so a shorter decoded body alone cannot prove truncation.
+    encoding = headers.get("content-encoding")
+    if encoding is None and fetch.js_response.type == "cors":
+        exposed = headers.get("access-control-expose-headers", "")
+        if not {"*", "content-encoding"}.intersection(name.strip().lower() for name in exposed.split(",")):
+            return None
+    elif encoding and encoding.lower() != "identity":
+        return None
+    return int(length)
+
+
+def _check_length(expected: int | None, received: int, response: Response | None = None) -> None:
+    # Firefox can report normal EOF even when a fixed-length transfer was cut short.
+    if expected is not None and received < expected:
+        raise ConnectionError(f"Incomplete response body: received {received} of {expected} bytes", response=response)
+
+
+async def _read_body(fetch: typing.Any) -> bytes:
+    # FetchResponse.bytes() can mask a rejected promise with an AttributeError.
+    return bytes((await fetch.js_response.arrayBuffer()).to_py())
+
+
+def _read_error(error: Exception, signal: typing.Any, response: Response | None = None) -> ConnectionError | ReadTimeout:
+    if isinstance(error, TimeoutError) or (signal is not None and signal.aborted):
+        return ReadTimeout("Read timed out while streaming Pyodide response", response=response)
+    return ConnectionError(f"Failed to read Pyodide response: {error}", response=response)
+
+
+def _body_chunk(chunk: typing.Any) -> bytes:
+    if isinstance(chunk, str):
+        return chunk.encode("utf-8")
+    if isinstance(chunk, bytes):
+        return chunk
+    # Copy buffer exports as they are yielded, including reused or strided views.
+    return memoryview(chunk).tobytes()
 
 
 class _PyodideRawIO:
@@ -35,8 +78,13 @@ class _PyodideRawIO:
         self,
         js_response: typing.Any = None,
         preloaded_content: bytes | None = None,
+        signal: typing.Any = None,
+        expected_length: int | None = None,
     ) -> None:
         self._js_response = js_response
+        self._signal = signal
+        self._expected_length = expected_length
+        self._received = 0
         self._buffer = BytesQueueBuffer()
         self._closed = False
         self._finished = preloaded_content is not None or js_response is None
@@ -50,12 +98,9 @@ class _PyodideRawIO:
     def _ensure_reader(self) -> None:
         """Initialize the ReadableStream reader if not already done."""
         if self._reader is None and self._js_response is not None:
-            try:
-                body = self._js_response.body
-                if body is not None:
-                    self._reader = body.getReader()
-            except Exception:
-                pass
+            body = self._js_response.body
+            if body:
+                self._reader = body.getReader()
 
     def _get_next_chunk(self) -> bytes | None:
         """Read the next chunk from the JS ReadableStream, blocking via JSPI."""
@@ -66,16 +111,19 @@ class _PyodideRawIO:
 
         try:
             result = run_sync(self._reader.read())
+        except Exception as e:
+            raise _read_error(e, self._signal) from e
 
-            if result.done:
-                return None
+        if result.done:
+            _check_length(self._expected_length, self._received)
+            return None
 
-            value = result.value
-            if value is not None:
-                return bytes(value.to_py())
-            return None
-        except Exception:
-            return None
+        value = result.value
+        if value is not None:
+            chunk = bytes(value.to_py())
+            self._received += len(chunk)
+            return chunk
+        return None  # Defensive: Fetch yields a Uint8Array until EOF.
 
     def read(
         self,
@@ -187,6 +235,9 @@ class PyodideAdapter(BaseAdapter):
             try:
                 response = self._do_send(request, stream, timeout)
             except Exception as err:
+                # The server already answered. Do not replay an upload on a failed read.
+                if isinstance(err, (ConnectionError, ReadTimeout)) and err.response is not None:
+                    raise
                 retries = retries.increment(method, request.url, error=err)
 
                 retries.sleep()
@@ -228,7 +279,7 @@ class PyodideAdapter(BaseAdapter):
 
         # WebSocket: delegate to browser native WebSocket API
         if scheme in ("ws", "wss"):
-            return self._do_send_ws(request, url)
+            return self._do_send_ws(request, url, timeout)
 
         # SSE: delegate to pyfetch streaming + manual SSE parsing
         if scheme in ("sse", "psse"):
@@ -246,16 +297,10 @@ class PyodideAdapter(BaseAdapter):
         # Prepare body
         body = request.body
         if body is not None:
-            if isinstance(body, str):
-                body = body.encode("utf-8")
+            if isinstance(body, (str, memoryview)):
+                body = _body_chunk(body)
             elif isinstance(body, typing.Iterable) and not isinstance(body, (bytes, bytearray)):
-                chunks: list[bytes] = []
-                for chunk in body:
-                    if isinstance(chunk, str):
-                        chunks.append(chunk.encode("utf-8"))
-                    elif isinstance(chunk, bytes):
-                        chunks.append(chunk)
-                body = b"".join(chunks)
+                body = b"".join(_body_chunk(chunk) for chunk in body)
 
         # Build fetch options
         fetch_options: dict[str, typing.Any] = {
@@ -280,9 +325,20 @@ class PyodideAdapter(BaseAdapter):
         except Exception as e:
             err_str = str(e).lower()
             if "abort" in err_str or "timeout" in err_str or "timed out" in err_str:
-                raise ConnectTimeout(f"Connection to {request.url} timed out")
-            raise ConnectionError(f"Failed to fetch {request.url}: {e}")
+                raise ConnectTimeout(f"Connection to {request.url} timed out") from e
+            raise ConnectionError(f"Failed to fetch {request.url}: {e}") from e
 
+        return self._build_response(request, js_response, stream, timeout, signal)
+
+    def _build_response(
+        self,
+        request: PreparedRequest,
+        js_response: typing.Any,
+        stream: bool,
+        timeout: int | float | None,
+        signal: typing.Any,
+        extension: typing.Any = None,
+    ) -> Response:
         # Parse response headers
         response_headers: dict[str, str] = {}
         try:
@@ -293,10 +349,10 @@ class PyodideAdapter(BaseAdapter):
                         response_headers[key if isinstance(key, str) else key.decode("latin-1")] = (
                             value if isinstance(value, str) else value.decode("latin-1")
                         )
-                elif hasattr(js_headers, "entries"):
+                elif hasattr(js_headers, "entries"):  # Defensive: older JS Headers interface.
                     for entry in js_headers.entries():
                         response_headers[entry[0]] = entry[1]
-        except Exception:
+        except Exception:  # Defensive: inaccessible Fetch headers.
             pass
 
         # Build response object
@@ -304,18 +360,24 @@ class PyodideAdapter(BaseAdapter):
         response.status_code = js_response.status
         response.headers = CaseInsensitiveDict(response_headers)
         response.request = request
-        response.url = js_response.url or request.url
+        response.url = request.url if extension is not None else js_response.url or request.url
         response.encoding = get_encoding_from_headers(response_headers)
 
         try:
             response.reason = js_response.status_text or ""
-        except Exception:
+        except Exception:  # Defensive: missing Fetch status text.
             response.reason = ""
 
-        if stream:
+        expected = _body_length(js_response, response.headers, request.method)
+        if extension is not None and response.status_code in (200, 204):
+            raw_io = _PyodideRawIO()
+            raw_io.extension = extension
+            raw_io.headers = response_headers
+            response.raw = raw_io  # type: ignore
+        elif stream:
             # Streaming: pass the underlying JS Response to the raw IO
             # so it can read chunks incrementally via run_sync(reader.read())
-            raw_io = _PyodideRawIO(js_response=js_response.js_response)
+            raw_io = _PyodideRawIO(js_response=js_response.js_response, signal=signal, expected_length=expected)
             raw_io.headers = response_headers
             response.raw = raw_io  # type: ignore
             response._content = False  # type: ignore[assignment]
@@ -323,9 +385,10 @@ class PyodideAdapter(BaseAdapter):
         else:
             # Non-streaming: read full body upfront
             try:
-                response_body: bytes = run_sync(js_response.bytes())
-            except Exception:
-                response_body = b""
+                response_body: bytes = run_sync(_read_body(js_response))
+            except Exception as e:
+                raise _read_error(e, signal, response) from e
+            _check_length(expected, len(response_body), response)
 
             raw_io = _PyodideRawIO(preloaded_content=response_body)
             raw_io.headers = response_headers
@@ -334,14 +397,16 @@ class PyodideAdapter(BaseAdapter):
 
         return response
 
-    def _do_send_ws(self, request: PreparedRequest, url: str) -> Response:
+    def _do_send_ws(self, request: PreparedRequest, url: str, timeout: int | float | None) -> Response:
         """Handle WebSocket connections via browser native WebSocket API."""
         from ._ws import PyodideWebSocketExtension
 
         try:
-            ext = PyodideWebSocketExtension(url)
+            ext = PyodideWebSocketExtension(url, timeout)
+        except TimeoutError as e:
+            raise ConnectTimeout(f"WebSocket connection to {url} timed out") from e
         except Exception as e:
-            raise ConnectionError(f"WebSocket connection to {url} failed: {e}")
+            raise ConnectionError(f"WebSocket connection to {url} failed: {e}") from e
 
         response = Response()
         response.status_code = 101
@@ -375,22 +440,9 @@ class PyodideAdapter(BaseAdapter):
         try:
             ext = PyodideSSEExtension(http_url, headers=headers_dict)
         except Exception as e:
-            raise ConnectionError(f"SSE connection to {url} failed: {e}")
+            raise ConnectionError(f"SSE connection to {url} failed: {e}") from e
 
-        response = Response()
-        response.status_code = 200
-        response.headers = CaseInsensitiveDict({"content-type": "text/event-stream"})
-        response.request = request
-        response.url = url
-        response.reason = "OK"
-
-        raw_io = _PyodideRawIO()
-        raw_io.extension = ext
-        response.raw = raw_io  # type: ignore
-        response._content = False  # type: ignore[assignment]
-        response._content_consumed = False
-
-        return response
+        return self._build_response(request, ext.response, False, None, None, ext)
 
     def close(self) -> None:
         """Clean up adapter resources."""

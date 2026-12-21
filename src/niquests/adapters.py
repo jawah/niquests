@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import os.path
+import re
 import socket  # noqa: F401
 import sys
 import time
@@ -50,7 +51,7 @@ from .exceptions import (
 )
 from .extensions.revocation import DEFAULT_STRATEGY, RevocationConfiguration
 from .extensions.tls import TLSConfiguration
-from .hooks import async_dispatch_hook, dispatch_hook
+from .hooks import _async_dispatch_response_hook, _dispatch_response_hook
 from .models import AsyncResponse, PreparedRequest, Response
 from .packages.urllib3 import (
     AsyncHTTPConnectionPool,
@@ -88,6 +89,7 @@ from .packages.urllib3.exceptions import (
     ProtocolError,
     ReadTimeoutError,
     ResponseError,
+    SecurityWarning,
 )
 from .packages.urllib3.exceptions import (
     HTTPError as _HTTPError,
@@ -148,6 +150,116 @@ except ImportError:
 
 
 _TLS_SCHEMES = frozenset(("https", "sse", "wss"))
+_TLS_VERIFY_UNSET = object()
+_BUSY_POOL_TLS_WARNING = (
+    "Changing TLS settings for {host} while the connection pool is in use is unsupported. "
+    "This request may reuse a connection with the previous TLS settings or client certificate. "
+    "Use a separate session for different TLS settings."
+)
+
+
+def _configure_tls_verify(conn: HTTPSConnectionPool | AsyncHTTPSConnectionPool, verify: TLSVerifyType | None) -> bool:
+    """Apply server trust settings and signal when pooled connections must be cleared."""
+    if getattr(conn, "_niquests_verify", _TLS_VERIFY_UNSET) == verify:
+        return getattr(conn, "_niquests_tls_pending", False)
+
+    ca_certs = ca_cert_dir = ca_cert_data = fingerprint = None
+    if isinstance(verify, bytes):
+        ca_cert_data = verify.decode("utf-8")
+    elif isinstance(verify, str) and "-----BEGIN CERTIFICATE-----" in verify:
+        ca_cert_data = verify
+    elif isinstance(verify, str) and verify.startswith(("sha256_", "sha1_")) and len(verify) in (71, 45):
+        fingerprint = verify.split("_", 1)[1]
+    elif verify and isinstance(verify, (str, os.PathLike)):
+        location = os.fspath(verify)
+        if not os.path.exists(location):
+            raise OSError(f"Could not find a suitable TLS CA certificate bundle, invalid path: {location}")
+        if os.path.isdir(location):
+            ca_cert_dir = location
+        else:
+            ca_certs = location
+    elif verify:
+        ca_cert_data = wassima.generate_ca_bundle()
+
+    # Retain any pin supplied by an adapter when a per-request pin is removed.
+    if not hasattr(conn, "_niquests_verify"):
+        setattr(conn, "_niquests_default_fingerprint", conn.assert_fingerprint)
+
+    # Keep the adapter's effective verify value separate from a pending pool reset.
+    setattr(conn, "_niquests_tls_pending", True)
+    conn.cert_reqs = "CERT_REQUIRED" if verify and fingerprint is None else "CERT_NONE"
+    conn.ca_certs = ca_certs
+    conn.ca_cert_dir = ca_cert_dir
+    conn.ca_cert_data = ca_cert_data
+    conn.assert_fingerprint = fingerprint or getattr(conn, "_niquests_default_fingerprint", None)
+    setattr(conn, "_niquests_verify", verify)
+    return True
+
+
+def _split_client_pem(pem: str) -> tuple[str, str]:
+    """Extract the private key without disturbing the order of the certificate chain."""
+    key = re.search(r"-----BEGIN ((?:[A-Z0-9]+ )*PRIVATE KEY)-----.*?-----END \1-----", pem, re.DOTALL)
+    if key is None:
+        raise SSLError("The client certificate PEM does not contain a private key.")
+    return pem[: key.start()] + pem[key.end() :], key.group()
+
+
+def _configure_tls(
+    conn: HTTPSConnectionPool | AsyncHTTPSConnectionPool, verify: TLSVerifyType | None, cert: TLSClientCertType | None
+) -> bool:
+    need_reboot_conn = _configure_tls_verify(conn, verify)
+    default_cert = getattr(conn, "_niquests_default_cert", None)
+
+    if cert:
+        if isinstance(cert, str) and "-----BEGIN CERTIFICATE-----" in cert:
+            cert = _split_client_pem(cert)
+
+        cert_file = key_file = cert_data = key_data = password = None
+        if isinstance(cert, str):
+            cert_file = cert
+        else:
+            if "-----BEGIN CERTIFICATE-----" in cert[0]:
+                cert_data, key_data = cert[:2]
+            else:
+                cert_file, key_file = cert[:2]
+            if len(cert) == 3:
+                password = cert[2]  # type: ignore[misc]
+
+        if cert_file and not os.path.exists(cert_file):
+            raise OSError(f"Could not find the TLS certificate file, invalid path: {cert_file}")
+        if key_file and not os.path.exists(key_file):
+            raise OSError(f"Could not find the TLS key file, invalid path: {key_file}")
+
+        identity = cert_file, key_file, cert_data, key_data, password
+    elif default_cert is not None:
+        # Removing a request override restores any identity supplied by the adapter.
+        identity = default_cert
+        delattr(conn, "_niquests_default_cert")
+    else:
+        return need_reboot_conn
+
+    current = conn.cert_file, conn.key_file, conn.cert_data, conn.key_data, conn.key_password
+    if current == identity:
+        return need_reboot_conn
+    if default_cert is None:
+        setattr(conn, "_niquests_default_cert", current)
+
+    setattr(conn, "_niquests_tls_pending", True)
+    conn.cert_file, conn.key_file, conn.cert_data, conn.key_data, conn.key_password = identity
+    return True
+
+
+def _normalize_retries(max_retries: RetryType) -> RetryType:
+    if max_retries is True:
+        return False  # Preserve the historical behavior for True.
+    if hasattr(max_retries, "get_backoff_time"):
+        return urllib3_ensure_type(max_retries)  # type: ignore[type-var]
+    if max_retries < 0:
+        raise ValueError("configured retries count is invalid. you must specify a positive or zero integer value.")
+    # Requests treats False and zero alike, while an explicit Retry keeps its own policy.
+    if max_retries == 0:
+        return Retry(0, read=False)
+    return Retry.from_int(max_retries)
 
 
 class BaseAdapter:
@@ -327,17 +439,7 @@ class HTTPAdapter(BaseAdapter):
         allow_incoming_cookies: bool = True,
         tls_configuration: TLSConfiguration | None = None,
     ):
-        if isinstance(max_retries, bool):
-            self.max_retries: RetryType = False
-        elif hasattr(max_retries, "get_backoff_time"):
-            self.max_retries = urllib3_ensure_type(max_retries)  # type: ignore[type-var]
-        else:
-            if max_retries < 0:
-                raise ValueError("configured retries count is invalid. you must specify a positive or zero integer value.")
-            self.max_retries = Retry.from_int(max_retries)
-            # Kept for backward compatibility.
-            if max_retries == 0:
-                self.max_retries.read = False
+        self.max_retries = _normalize_retries(max_retries)
         self.config: typing.MutableMapping[str, typing.Any] = {}
         self.proxy_manager: typing.MutableMapping[str, ProxyManager] = {}
 
@@ -555,115 +657,15 @@ class HTTPAdapter(BaseAdapter):
         if scheme not in _TLS_SCHEMES:
             return
 
-        need_reboot_conn: bool = False
-        verify_witness_bit: bool = getattr(conn, "_niquests_verify", object()) == verify
-
-        if not verify_witness_bit:
-            if verify:
-                cert_loc: str | None = None
-                cert_data: str | None = wassima.generate_ca_bundle()
-                assert_fingerprint: str | None = None
-
-                if isinstance(verify, str):
-                    if "-----BEGIN CERTIFICATE-----" in verify:
-                        cert_data = verify
-                        verify = True
-                    elif verify.startswith("sha256_") or verify.startswith("sha1_"):
-                        if len(verify) in [71, 45]:
-                            assert_fingerprint = verify.split("_", 1)[-1]
-                            verify = False
-                            cert_data = None
-
-                if isinstance(verify, bytes):
-                    cert_data = verify.decode("utf-8")
-                else:
-                    # Allow self-specified cert location.
-                    # Plain str path
-                    if isinstance(verify, str):
-                        cert_loc = verify
-                    # or path-like obj, that should have __fspath__
-                    elif hasattr(verify, "__fspath__"):
-                        cert_loc = verify.__fspath__()
-
-                    if isinstance(cert_loc, str) and not os.path.exists(cert_loc):
-                        raise OSError(f"Could not find a suitable TLS CA certificate bundle, invalid path: {cert_loc}")
-
-                if not assert_fingerprint:
-                    if conn.cert_reqs != "CERT_REQUIRED":
-                        need_reboot_conn = True
-
-                    conn.cert_reqs = "CERT_REQUIRED"
-                else:
-                    if conn.cert_reqs != "CERT_NONE":
-                        need_reboot_conn = True
-
-                    conn.cert_reqs = "CERT_NONE"
-
-                if cert_data and cert_loc is None:
-                    conn.ca_certs = None
-                    conn.ca_cert_dir = None
-                    conn.ca_cert_data = cert_data
-                elif cert_loc:
-                    if not os.path.isdir(cert_loc):
-                        conn.ca_certs = cert_loc
-                    else:
-                        conn.ca_cert_dir = cert_loc
-                else:
-                    conn.assert_fingerprint = assert_fingerprint
-            else:
-                if conn.cert_reqs != "CERT_NONE":
-                    need_reboot_conn = True
-
-                conn.cert_reqs = "CERT_NONE"
-                conn.ca_certs = None
-                conn.ca_cert_dir = None
-                conn.ca_cert_data = None
-
-            setattr(conn, "_niquests_verify", verify)
-        if cert:
-            if not isinstance(cert, str):
-                if "-----BEGIN CERTIFICATE-----" in cert[0]:
-                    if conn.cert_data != cert[0] or conn.key_data != cert[1]:
-                        need_reboot_conn = True
-                    conn.cert_data = cert[0]
-                    conn.key_data = cert[1]
-                else:
-                    if conn.cert_file != cert[0] or conn.key_file != cert[1]:
-                        need_reboot_conn = True
-                    conn.cert_file = cert[0]
-                    conn.key_file = cert[1]
-
-                if len(cert) == 3:
-                    cert_pwd = cert[2]  # type: ignore[misc]
-                    if conn.key_password != cert_pwd:
-                        need_reboot_conn = True
-
-                    conn.key_password = cert_pwd
-                else:
-                    if conn.key_password is not None:
-                        conn.key_password = None
-                        need_reboot_conn = True
-            else:
-                if "-----BEGIN CERTIFICATE-----" in cert:
-                    conn.cert_data = cert
-                else:
-                    conn.cert_file = cert
-                conn.key_file = None
-                conn.key_password = None
-            if conn.cert_file and not os.path.exists(conn.cert_file):
-                raise OSError(f"Could not find the TLS certificate file, invalid path: {conn.cert_file}")
-            if conn.key_file and not os.path.exists(conn.key_file):
-                raise OSError(f"Could not find the TLS key file, invalid path: {conn.key_file}")
+        need_reboot_conn = _configure_tls(conn, verify, cert)
 
         if need_reboot_conn:
             if conn.is_idle:
                 if conn.pool is not None and conn.pool.qsize():
                     conn.pool.clear()
+                setattr(conn, "_niquests_tls_pending", False)
             else:
-                warnings.warn(
-                    f"The TLS verification changed for {conn.host} but the connection isn't idle.",
-                    UserWarning,
-                )
+                warnings.warn(_BUSY_POOL_TLS_WARNING.format(host=conn.host), SecurityWarning)
 
     def build_response(self, req: PreparedRequest, resp: BaseHTTPResponse | ResponsePromise) -> Response:
         """Builds a :class:`Response <requests.Response>` object from a urllib3
@@ -689,7 +691,7 @@ class HTTPAdapter(BaseAdapter):
             response.reason = response.raw.reason  # type: ignore[union-attr]
 
             if isinstance(req.url, bytes):
-                response.url = req.url.decode("utf-8")
+                response.url = req.url.decode("utf-8")  # Defensive: prepare_url already decodes byte URLs.
             else:
                 response.url = req.url
 
@@ -980,7 +982,7 @@ class HTTPAdapter(BaseAdapter):
                 raise ConnectionError(e, request=request)
 
             except ClosedPoolError as e:
-                raise ConnectionError(e, request=request)
+                raise ConnectionError(e, request=request)  # Defensive: The pool can close between checkout and send.
 
             except _ProxyError as e:
                 raise ProxyError(e)
@@ -1014,14 +1016,20 @@ class HTTPAdapter(BaseAdapter):
         redirect_count: int = response._promise.get_parameter("niquests_redirect_count")  # type: ignore[assignment]
         kwargs: typing.MutableMapping[str, typing.Any] = response._promise.get_parameter("niquests_kwargs")  # type: ignore[assignment]
 
-        # This mark the response as no longer "lazy"
-        response.raw = low_resp
-        response_promise = response._promise
-        del response._promise
-
-        req = response.request
+        pending = response
+        response_promise = pending._promise
+        del pending._promise
+        req = pending.request
         assert req is not None
 
+        # The caller keeps the same placeholder until the final response.
+        # Each redirect needs its own object for hooks and history.
+        if allow_redirects and low_resp.get_redirect_location():
+            response = Response()
+            response.request = req
+            response.connection = self  # type: ignore[attr-defined]
+
+        response.raw = low_resp
         # Total elapsed time of the request (approximately)
         elapsed = preferred_clock() - start
         response.elapsed = timedelta(seconds=elapsed)
@@ -1037,7 +1045,7 @@ class HTTPAdapter(BaseAdapter):
         response.reason = response.raw.reason
 
         if isinstance(req.url, bytes):
-            response.url = req.url.decode("utf-8")
+            response.url = req.url.decode("utf-8")  # Defensive: prepare_url already decodes byte URLs.
         else:
             response.url = req.url
 
@@ -1050,8 +1058,17 @@ class HTTPAdapter(BaseAdapter):
             k: v for k, v in response_promise._parameters.items() if k.startswith("niquests_") and k != "niquests_response"
         }
 
+        # Response manipulation hooks
+        response = _dispatch_response_hook(hooks, response, kwargs)
+
+        if response.history:
+            # If the hooks create history then we want those cookies too
+            for sub_resp in response.history:
+                if allow_incoming_cookies:
+                    extract_cookies_to_jar(session_cookies, sub_resp.request, sub_resp.raw)
+
         if allow_redirects:
-            next_request = response._resolve_redirect(response, req)
+            next_request = pending._resolve_redirect(response, req)
             redirect_count += 1
 
             if redirect_count > max_redirect + 1:
@@ -1117,83 +1134,29 @@ class HTTPAdapter(BaseAdapter):
                     )
 
                 next_request.conn_info = _deepcopy_ci(next_request.conn_info)
-                next_promise._resolve_redirect = response._resolve_redirect
-
-                if "niquests_origin_response" not in promise_ctx_backup:
-                    promise_ctx_backup["niquests_origin_response"] = response
-
-                promise_ctx_backup["niquests_origin_response"].history.append(next_promise)
-
+                promise_ctx_backup.setdefault("niquests_history", []).append(response)
                 promise_ctx_backup["niquests_start"] = preferred_clock()
                 promise_ctx_backup["niquests_redirect_count"] = redirect_count
+                promise_ctx_backup["niquests_response"] = pending
+                pending.request = next_request
+                pending._promise = next_promise._promise
+                pending._promise.update_parameters(promise_ctx_backup)
 
-                for k, v in promise_ctx_backup.items():
-                    next_promise._promise.set_parameter(k, v)
-
-                return next_promise
+                return pending
         else:
-            response._next = response._resolve_redirect(response, req)  # type: ignore[assignment]
+            response._next = pending._resolve_redirect(response, req)  # type: ignore[assignment]
 
-        del response._resolve_redirect
-        # In case we handled redirects in a multiplexed connection, we shall reorder history
-        # and do a swap.
-        if "niquests_origin_response" in promise_ctx_backup:
-            origin_response: Response = promise_ctx_backup["niquests_origin_response"]
-            leaf_response: Response = origin_response.history[-1]
+        del pending._resolve_redirect
+        if "niquests_history" in promise_ctx_backup:
+            response.history = promise_ctx_backup["niquests_history"] + response.history
 
-            origin_response.history.pop()
-
-            origin_response._content = False
-            origin_response._content_consumed = False
-
-            origin_response.status_code, leaf_response.status_code = (
-                leaf_response.status_code,
-                origin_response.status_code,
-            )
-            origin_response.headers, leaf_response.headers = (
-                leaf_response.headers,
-                origin_response.headers,
-            )
-            origin_response.encoding, leaf_response.encoding = (
-                leaf_response.encoding,
-                origin_response.encoding,
-            )
-            origin_response.raw, leaf_response.raw = (
-                leaf_response.raw,
-                origin_response.raw,
-            )
-            origin_response.reason, leaf_response.reason = (
-                leaf_response.reason,
-                origin_response.reason,
-            )
-            origin_response.url, leaf_response.url = (
-                leaf_response.url,
-                origin_response.url,
-            )
-            origin_response.elapsed, leaf_response.elapsed = (
-                leaf_response.elapsed,
-                origin_response.elapsed,
-            )
-            origin_response.request, leaf_response.request = (
-                leaf_response.request,
-                origin_response.request,
-            )
-
-            origin_response.history = [leaf_response] + origin_response.history
-
-        # Response manipulation hooks
-        response = dispatch_hook("response", hooks, response, **kwargs)  # type: ignore[arg-type]
-
-        if response.history:
-            # If the hooks create history then we want those cookies too
-            for sub_resp in response.history:
-                if allow_incoming_cookies:
-                    extract_cookies_to_jar(session_cookies, sub_resp.request, sub_resp.raw)
+        if response is not pending:
+            # A hook may have replaced the response or stopped a redirect.
+            vars(pending).update(vars(response))
 
         if not stream:
-            if response.extension is None:
-                response.content
-
+            if pending.extension is None:
+                pending.content
         return None
 
     def gather(self, *responses: Response, max_fetch: int | None = None) -> None:
@@ -1245,7 +1208,7 @@ class HTTPAdapter(BaseAdapter):
                 except (_SSLError, _HTTPError) as e:
                     if isinstance(e, _SSLError):
                         # This branch is for urllib3 versions earlier than v1.22
-                        raise SSLError(e)
+                        raise SSLError(e)  # Defensive: TLS errors normally arrive via MaxRetryError.
                     elif isinstance(e, ReadTimeoutError):
                         raise ReadTimeout(e)
                     elif isinstance(e, _InvalidHeader):
@@ -1266,16 +1229,18 @@ class HTTPAdapter(BaseAdapter):
                 response = low_resp._fp.from_promise.get_parameter("niquests_response")
 
                 if response is None:
-                    continue
+                    continue  # Defensive: A foreign promise may lack a Niquests response.
 
-                self._future_handler(response, low_resp)
+                next_resp = self._future_handler(response, low_resp)
+                if next_resp is not None and max_fetch is not None:
+                    self.gather(next_resp)
         else:
             still_redirects = []
 
             # ...Or we have a list on which we should focus.
             for response in responses:
                 if max_fetch is not None and max_fetch == 0:
-                    return
+                    break
 
                 req = response.request
 
@@ -1289,7 +1254,7 @@ class HTTPAdapter(BaseAdapter):
                         try:
                             low_resp = src.get_response(promise=response._promise)
                         except ValueError:
-                            low_resp = None
+                            low_resp = None  # Defensive: managers normally return None for an unknown promise.
 
                         if low_resp is not None:
                             break
@@ -1320,7 +1285,7 @@ class HTTPAdapter(BaseAdapter):
                 except (_SSLError, _HTTPError) as e:
                     if isinstance(e, _SSLError):
                         # This branch is for urllib3 versions earlier than v1.22
-                        raise SSLError(e)
+                        raise SSLError(e)  # Defensive: TLS errors normally arrive via MaxRetryError.
                     elif isinstance(e, ReadTimeoutError):
                         raise ReadTimeout(e)
                     elif isinstance(e, _InvalidHeader):
@@ -1350,7 +1315,7 @@ class HTTPAdapter(BaseAdapter):
         if not any(mgr.pools.beacon(ResponsePromise) for mgr in mgrs):
             return
 
-        self.gather()
+        self.gather()  # Defensive: A new promise can arrive after the last poll.
 
 
 class AsyncHTTPAdapter(AsyncBaseAdapter):
@@ -1424,17 +1389,7 @@ class AsyncHTTPAdapter(AsyncBaseAdapter):
         allow_incoming_cookies: bool = True,
         tls_configuration: TLSConfiguration | None = None,
     ):
-        if isinstance(max_retries, bool):
-            self.max_retries: RetryType = False
-        elif hasattr(max_retries, "get_backoff_time"):
-            self.max_retries = urllib3_ensure_type(max_retries)  # type: ignore[type-var]
-        else:
-            if max_retries < 0:
-                raise ValueError("configured retries count is invalid. you must specify a positive or zero integer value.")
-            self.max_retries = Retry.from_int(max_retries)
-            # Kept for backward compatibility.
-            if max_retries == 0:
-                self.max_retries.read = False
+        self.max_retries = _normalize_retries(max_retries)
 
         self.config: typing.MutableMapping[str, typing.Any] = {}
         self.proxy_manager: typing.MutableMapping[str, AsyncProxyManager] = {}
@@ -1653,107 +1608,7 @@ class AsyncHTTPAdapter(AsyncBaseAdapter):
         if scheme not in _TLS_SCHEMES:
             return False
 
-        need_reboot_conn: bool = False
-        verify_witness_bit: bool = getattr(conn, "_niquests_verify", object()) == verify
-
-        if not verify_witness_bit:
-            if verify:
-                cert_loc: str | None = None
-                cert_data: str | None = wassima.generate_ca_bundle()
-                assert_fingerprint: str | None = None
-
-                if isinstance(verify, str):
-                    if "-----BEGIN CERTIFICATE-----" in verify:
-                        cert_data = verify
-                        verify = True
-                    elif verify.startswith("sha256_") or verify.startswith("sha1_"):
-                        if len(verify) in [71, 45]:
-                            assert_fingerprint = verify.split("_", 1)[-1]
-                            verify = False
-                            cert_data = None
-
-                if isinstance(verify, bytes):
-                    cert_data = verify.decode("utf-8")
-                else:
-                    # Allow self-specified cert location.
-                    if isinstance(verify, str):
-                        cert_loc = verify
-
-                    elif hasattr(verify, "__fspath__"):
-                        cert_loc = verify.__fspath__()
-
-                    if isinstance(cert_loc, str) and not os.path.exists(cert_loc):
-                        raise OSError(f"Could not find a suitable TLS CA certificate bundle, invalid path: {cert_loc}")
-
-                if not assert_fingerprint:
-                    if conn.cert_reqs != "CERT_REQUIRED":
-                        need_reboot_conn = True
-
-                    conn.cert_reqs = "CERT_REQUIRED"
-                else:
-                    if conn.cert_reqs != "CERT_NONE":
-                        need_reboot_conn = True
-
-                    conn.cert_reqs = "CERT_NONE"
-
-                if cert_data and cert_loc is None:
-                    conn.ca_certs = None
-                    conn.ca_cert_dir = None
-                    conn.ca_cert_data = cert_data
-                elif cert_loc:
-                    if not os.path.isdir(cert_loc):
-                        conn.ca_certs = cert_loc
-                    else:
-                        conn.ca_cert_dir = cert_loc
-                else:
-                    conn.assert_fingerprint = assert_fingerprint
-            else:
-                if conn.cert_reqs != "CERT_NONE":
-                    need_reboot_conn = True
-
-                conn.cert_reqs = "CERT_NONE"
-                conn.ca_certs = None
-                conn.ca_cert_dir = None
-                conn.ca_cert_data = None
-
-            setattr(conn, "_niquests_verify", verify)
-
-        if cert:
-            if not isinstance(cert, str):
-                if "-----BEGIN CERTIFICATE-----" in cert[0]:
-                    if conn.cert_data != cert[0] or conn.key_data != cert[1]:
-                        need_reboot_conn = True
-                    conn.cert_data = cert[0]
-                    conn.key_data = cert[1]
-                else:
-                    if conn.cert_file != cert[0] or conn.key_file != cert[1]:
-                        need_reboot_conn = True
-                    conn.cert_file = cert[0]
-                    conn.key_file = cert[1]
-
-                if len(cert) == 3:
-                    cert_pwd = cert[2]  # type: ignore[misc]
-                    if conn.key_password != cert_pwd:
-                        need_reboot_conn = True
-
-                    conn.key_password = cert_pwd
-                else:
-                    if conn.key_password is not None:
-                        conn.key_password = None
-                        need_reboot_conn = True
-            else:
-                if "-----BEGIN CERTIFICATE-----" in cert:
-                    conn.cert_data = cert
-                else:
-                    conn.cert_file = cert
-                conn.key_file = None
-                conn.key_password = None
-            if conn.cert_file and not os.path.exists(conn.cert_file):
-                raise OSError(f"Could not find the TLS certificate file, invalid path: {conn.cert_file}")
-            if conn.key_file and not os.path.exists(conn.key_file):
-                raise OSError(f"Could not find the TLS key file, invalid path: {conn.key_file}")
-
-        return need_reboot_conn
+        return _configure_tls(conn, verify, cert)
 
     def build_response(self, req: PreparedRequest, resp: BaseAsyncHTTPResponse | ResponsePromise) -> AsyncResponse:
         """Builds a :class:`Response <requests.Response>` object from a urllib3
@@ -1779,7 +1634,7 @@ class AsyncHTTPAdapter(AsyncBaseAdapter):
             response.reason = response.raw.reason  # type: ignore[union-attr]
 
             if isinstance(req.url, bytes):
-                response.url = req.url.decode("utf-8")
+                response.url = req.url.decode("utf-8")  # Defensive: prepare_url already decodes byte URLs.
             else:
                 response.url = req.url
 
@@ -1983,11 +1838,9 @@ class AsyncHTTPAdapter(AsyncBaseAdapter):
                     if conn.is_idle:
                         if conn.pool is not None and conn.pool.qsize():
                             await conn.pool.clear()
+                        setattr(conn, "_niquests_tls_pending", False)
                     else:
-                        warnings.warn(
-                            f"The TLS verification changed for {conn.host} but the connection isn't idle.",
-                            UserWarning,
-                        )
+                        warnings.warn(_BUSY_POOL_TLS_WARNING.format(host=conn.host), SecurityWarning)
 
             url = self.request_url(request, proxies)
             self.add_headers(
@@ -2086,7 +1939,7 @@ class AsyncHTTPAdapter(AsyncBaseAdapter):
                 raise ConnectionError(e, request=request)
 
             except ClosedPoolError as e:
-                raise ConnectionError(e, request=request)
+                raise ConnectionError(e, request=request)  # Defensive: The pool can close between checkout and send.
 
             except _ProxyError as e:
                 raise ProxyError(e)
@@ -2126,14 +1979,20 @@ class AsyncHTTPAdapter(AsyncBaseAdapter):
         redirect_count: int = response._promise.get_parameter("niquests_redirect_count")  # type: ignore[assignment]
         kwargs: typing.MutableMapping[str, typing.Any] = response._promise.get_parameter("niquests_kwargs")  # type: ignore[assignment]
 
-        # This mark the response as no longer "lazy"
-        response.raw = low_resp
-        response_promise = response._promise
-        del response._promise
-
-        req = response.request
+        pending = response
+        response_promise = pending._promise
+        del pending._promise
+        req = pending.request
         assert req is not None
 
+        # The caller keeps the same placeholder until the final response.
+        # Each redirect needs its own object for hooks and history.
+        if allow_redirects and low_resp.get_redirect_location():
+            response = AsyncResponse()
+            response.request = req
+            response.connection = self  # type: ignore[attr-defined]
+
+        response.raw = low_resp
         # Total elapsed time of the request (approximately)
         elapsed = preferred_clock() - start
         response.elapsed = timedelta(seconds=elapsed)
@@ -2149,7 +2008,7 @@ class AsyncHTTPAdapter(AsyncBaseAdapter):
         response.reason = response.raw.reason
 
         if isinstance(req.url, bytes):
-            response.url = req.url.decode("utf-8")
+            response.url = req.url.decode("utf-8")  # Defensive: prepare_url already decodes byte URLs.
         else:
             response.url = req.url
 
@@ -2162,8 +2021,17 @@ class AsyncHTTPAdapter(AsyncBaseAdapter):
             k: v for k, v in response_promise._parameters.items() if k.startswith("niquests_") and k != "niquests_response"
         }
 
+        # Response manipulation hooks
+        response = await _async_dispatch_response_hook(hooks, response, kwargs)  # type: ignore[arg-type]
+
+        if response.history:
+            # If the hooks create history then we want those cookies too
+            for sub_resp in response.history:
+                if allow_incoming_cookies:
+                    extract_cookies_to_jar(session_cookies, sub_resp.request, sub_resp.raw)
+
         if allow_redirects:
-            next_request = await response._resolve_redirect(response, req)
+            next_request = await pending._resolve_redirect(response, req)
             redirect_count += 1
 
             if redirect_count > max_redirect + 1:
@@ -2233,84 +2101,33 @@ class AsyncHTTPAdapter(AsyncBaseAdapter):
                     )
 
                 next_request.conn_info = _deepcopy_ci(next_request.conn_info)
-                next_promise._resolve_redirect = response._resolve_redirect
-
-                if "niquests_origin_response" not in promise_ctx_backup:
-                    promise_ctx_backup["niquests_origin_response"] = response
-
-                promise_ctx_backup["niquests_origin_response"].history.append(next_promise)
-
+                _swap_context(response)
+                promise_ctx_backup.setdefault("niquests_history", []).append(response)
                 promise_ctx_backup["niquests_start"] = preferred_clock()
                 promise_ctx_backup["niquests_redirect_count"] = redirect_count
+                promise_ctx_backup["niquests_response"] = pending
+                pending.request = next_request
+                pending._promise = next_promise._promise
+                pending._promise.update_parameters(promise_ctx_backup)
+                if not stream:
+                    _swap_context(pending)
 
-                for k, v in promise_ctx_backup.items():
-                    next_promise._promise.set_parameter(k, v)
-
-                return next_promise
+                return pending
         else:
-            response._next = await response._resolve_redirect(response, req)  # type: ignore[assignment]
+            response._next = await pending._resolve_redirect(response, req)  # type: ignore[assignment]
 
-        del response._resolve_redirect
-        # In case we handled redirects in a multiplexed connection, we shall reorder history
-        # and do a swap.
-        if "niquests_origin_response" in promise_ctx_backup:
-            origin_response: Response = promise_ctx_backup["niquests_origin_response"]
-            leaf_response: Response = origin_response.history[-1]
+        del pending._resolve_redirect
+        if "niquests_history" in promise_ctx_backup:
+            response.history = promise_ctx_backup["niquests_history"] + response.history
 
-            origin_response.history.pop()
-
-            origin_response._content = False
-            origin_response._content_consumed = False
-
-            origin_response.status_code, leaf_response.status_code = (
-                leaf_response.status_code,
-                origin_response.status_code,
-            )
-            origin_response.headers, leaf_response.headers = (
-                leaf_response.headers,
-                origin_response.headers,
-            )
-            origin_response.encoding, leaf_response.encoding = (
-                leaf_response.encoding,
-                origin_response.encoding,
-            )
-            origin_response.raw, leaf_response.raw = (
-                leaf_response.raw,
-                origin_response.raw,
-            )
-            origin_response.reason, leaf_response.reason = (
-                leaf_response.reason,
-                origin_response.reason,
-            )
-            origin_response.url, leaf_response.url = (
-                leaf_response.url,
-                origin_response.url,
-            )
-            origin_response.elapsed, leaf_response.elapsed = (
-                leaf_response.elapsed,
-                origin_response.elapsed,
-            )
-            origin_response.request, leaf_response.request = (
-                leaf_response.request,
-                origin_response.request,
-            )
-
-            origin_response.history = [leaf_response] + origin_response.history
-
-        # Response manipulation hooks
-        response = await async_dispatch_hook("response", hooks, response, **kwargs)  # type: ignore[arg-type]
-
-        if response.history:
-            # If the hooks create history then we want those cookies too
-            for sub_resp in response.history:
-                if allow_incoming_cookies:
-                    extract_cookies_to_jar(session_cookies, sub_resp.request, sub_resp.raw)
+        if response is not pending:
+            # A hook may have replaced the response or stopped a redirect.
+            vars(pending).update(vars(response))
 
         if not stream:
-            if response.extension is None:
-                await response.content  # type: ignore[misc]
-            _swap_context(response)
-
+            if pending.extension is None:
+                await pending.content  # type: ignore[misc]
+            _swap_context(pending)
         return None
 
     async def gather(self, *responses: Response | AsyncResponse, max_fetch: int | None = None) -> None:
@@ -2367,7 +2184,7 @@ class AsyncHTTPAdapter(AsyncBaseAdapter):
                 except (_SSLError, _HTTPError) as e:
                     if isinstance(e, _SSLError):
                         # This branch is for urllib3 versions earlier than v1.22
-                        raise SSLError(e)
+                        raise SSLError(e)  # Defensive: TLS errors normally arrive via MaxRetryError.
                     elif isinstance(e, ReadTimeoutError):
                         raise ReadTimeout(e)
                     elif isinstance(e, _InvalidHeader):
@@ -2388,16 +2205,18 @@ class AsyncHTTPAdapter(AsyncBaseAdapter):
                 response = low_resp._fp.from_promise.get_parameter("niquests_response")
 
                 if response is None:
-                    continue
+                    continue  # Defensive: A foreign promise may lack a Niquests response.
 
-                await self._future_handler(response, low_resp)
+                next_resp = await self._future_handler(response, low_resp)
+                if next_resp is not None and max_fetch is not None:
+                    await self.gather(next_resp)
         else:
             still_redirects = []
 
             # ...Or we have a list on which we should focus.
             for response in responses:
                 if max_fetch is not None and max_fetch == 0:
-                    return
+                    break
 
                 req = response.request
 
@@ -2411,7 +2230,7 @@ class AsyncHTTPAdapter(AsyncBaseAdapter):
                         try:
                             low_resp = await src.get_response(promise=response._promise)
                         except ValueError:
-                            low_resp = None
+                            low_resp = None  # Defensive: managers normally return None for an unknown promise.
 
                         if low_resp is not None:
                             break
@@ -2442,7 +2261,7 @@ class AsyncHTTPAdapter(AsyncBaseAdapter):
                 except (_SSLError, _HTTPError) as e:
                     if isinstance(e, _SSLError):
                         # This branch is for urllib3 versions earlier than v1.22
-                        raise SSLError(e)
+                        raise SSLError(e)  # Defensive: TLS errors normally arrive via MaxRetryError.
                     elif isinstance(e, ReadTimeoutError):
                         raise ReadTimeout(e)
                     elif isinstance(e, _InvalidHeader):
@@ -2472,9 +2291,9 @@ class AsyncHTTPAdapter(AsyncBaseAdapter):
         has_pending = False
         for mgr in mgrs:
             if await mgr.pools.beacon(ResponsePromise):
-                has_pending = True
-                break
+                has_pending = True  # Defensive: A pool may gain a promise after the last poll.
+                break  # Defensive: One pending promise is enough to resume gathering.
         if not has_pending:
             return
 
-        await self.gather()
+        await self.gather()  # Defensive: A new promise can arrive after the last poll.

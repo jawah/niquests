@@ -77,7 +77,7 @@ for package in (
 
             try:
                 sys.modules[f"niquests.packages.{inner_mod}"] = sys.modules[mod]
-            except KeyError:
+            except KeyError:  # Defensive: A module may disappear after the sys.modules snapshot.
                 continue
 
 
@@ -114,7 +114,7 @@ class _AliasModuleLoader(importlib.abc.Loader):
                 if alias_mod_name not in sys.modules:
                     try:
                         sys.modules[alias_mod_name] = sys.modules[mod_name]
-                    except KeyError:
+                    except KeyError:  # Defensive: A module may disappear after the sys.modules snapshot.
                         continue
 
         # _load_unlocked/module_from_spec reuse this module object for the

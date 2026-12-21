@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import datetime
-import ssl
 import typing
 import warnings
 from contextlib import asynccontextmanager
@@ -21,7 +20,7 @@ from .....packages.urllib3.contrib.resolver._async import AsyncBaseResolver
 from .....packages.urllib3.exceptions import SecurityWarning
 from .....typing import ProxyType
 from .....utils import is_cancelled_error_root_cause, is_private_ip
-from ..._ocsp import _parse_x509_der_cached, _str_fingerprint_of, readable_revocation_reason
+from ..._ocsp import _parse_issuer, _parse_x509_der_cached, _response_expired, _str_fingerprint_of, readable_revocation_reason
 
 
 class InMemoryRevocationList:
@@ -120,24 +119,9 @@ class InMemoryRevocationList:
         crl: CertificateRevocationList,
         crl_distribution_point: str,
     ) -> None:
-        if len(self._store) >= self._max_size:
-            tbd_key: str | None = None
-            closest_next_update: int | None = None
-
-            for k in self._store:
-                if closest_next_update is None:
-                    closest_next_update = self._store[k].next_update_at
-                    tbd_key = k
-                    continue
-                if self._store[k].next_update_at > closest_next_update:  # type: ignore
-                    closest_next_update = self._store[k].next_update_at
-                    tbd_key = k
-
-            if tbd_key:
-                del self._store[tbd_key]
-            else:
-                first_key = list(self._store.keys())[0]
-                del self._store[first_key]
+        if crl_distribution_point not in self._store and len(self._store) >= self._max_size:
+            key = min(self._store, key=lambda endpoint: self._store[endpoint].next_update_at or float("inf"))
+            del self._store[key]
 
         peer_fingerprint: str = _str_fingerprint_of(leaf)
 
@@ -175,10 +159,6 @@ async def verify(
 
     if cache is None:
         cache = InMemoryRevocationList()
-
-    if not strict:
-        if cache.failure_count >= 4:
-            return
 
     # some corporate environment
     # have invalid OCSP implementation
@@ -249,6 +229,9 @@ async def verify(
 
             return
 
+        if not strict and cache.failure_count >= 4:
+            return
+
         from .....async_session import AsyncSession
 
         async with AsyncSession(resolver=resolver, happy_eyeballs=happy_eyeballs) as session:
@@ -277,22 +260,13 @@ async def verify(
                         raw_intermediary_response = await session.get(hint_ca_issuers[0])
                     except RequestException as e:
                         if is_cancelled_error_root_cause(e):
-                            return
-                    except asyncio.CancelledError:  # don't raise any error or warnings!
-                        return
+                            raise asyncio.CancelledError from e
                     else:
                         if raw_intermediary_response.status_code and 300 > raw_intermediary_response.status_code >= 200:
                             raw_intermediary_content = raw_intermediary_response.content
 
                             if raw_intermediary_content is not None:
-                                # binary DER
-                                if b"-----BEGIN CERTIFICATE-----" not in raw_intermediary_content:
-                                    issuer_certificate = Certificate(raw_intermediary_content)
-                                # b64 PEM
-                                elif b"-----BEGIN CERTIFICATE-----" in raw_intermediary_content:
-                                    issuer_certificate = Certificate(
-                                        ssl.PEM_cert_to_DER_cert(raw_intermediary_content.decode())
-                                    )
+                                issuer_certificate = _parse_issuer(raw_intermediary_content)
 
                 # Well! We're out of luck. No further should we go.
                 if issuer_certificate is None:
@@ -320,7 +294,7 @@ async def verify(
                 )
             except RequestException as e:
                 if is_cancelled_error_root_cause(e):
-                    return
+                    raise asyncio.CancelledError from e
                 # aia fetching should be counted as general ocsp failure too.
                 cache.incr_failure()
                 if strict:
@@ -333,12 +307,10 @@ async def verify(
                         SecurityWarning,
                     )
                 return
-            except asyncio.CancelledError:  # don't raise any error or warnings!
-                return
 
             if crl_http_response.status_code and 300 > crl_http_response.status_code >= 200:
                 if crl_http_response.content is None:
-                    return
+                    return  # Defensive: an empty HTTP success has a bytes body, even for 204.
 
                 try:
                     crl = CertificateRevocationList(crl_http_response.content)
@@ -363,17 +335,13 @@ async def verify(
                                 "because the CRL response received has been tampered. "
                                 "You could be targeted by a MITM attack."
                             )
-                    except ValueError:
+                    except (ValueError, CryptoError):
                         if strict:
-                            warnings.warn(
-                                (
-                                    f"Unable to insure that the remote peer ({r.url}) has a currently valid "
-                                    "certificate via CRL. You are seeing this warning due to enabling strict "
-                                    "mode for OCSP / Revocation check. "
-                                    "Reason: The X509 CRL is signed using an unsupported algorithm."
-                                ),
-                                SecurityWarning,
-                            )
+                            warnings.warn(f"Unable to verify the response signature via CRL for {r.url}.", SecurityWarning)
+                        return
+
+                if _response_expired(crl.next_update_at, r.url, "CRL", strict):
+                    return
 
                 cache.save(peer_certificate, issuer_certificate, crl, crl_distribution_point)
 

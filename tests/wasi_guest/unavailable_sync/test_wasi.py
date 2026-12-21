@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pickle
+
 import pytest
 
 import niquests
@@ -17,6 +19,11 @@ def test_all_capabilities_are_unavailable():
 def test_requests_raise_actionable_error(url):
     with pytest.raises(InvalidSchema, match="No connection adapters were found"):
         niquests.get(url)
+    with niquests.Session() as session:
+        data = pickle.dumps(session)
+    with pickle.loads(data) as restored:
+        with pytest.raises(InvalidSchema, match="No connection adapters were found"):
+            restored.get(url)
 
 
 def test_http_fallback_adapter_is_not_importable():

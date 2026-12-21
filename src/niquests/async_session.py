@@ -38,7 +38,7 @@ from .extensions.revocation import DEFAULT_STRATEGY, RevocationConfiguration
 from .extensions.sgi._async import AsyncServerGatewayInterface
 from .extensions.tls import TLSConfiguration
 from .extensions.unixsocket._async import AsyncUnixAdapter
-from .hooks import async_dispatch_hook, default_hooks
+from .hooks import _async_dispatch_response_hook, async_dispatch_hook, default_hooks
 from .models import (
     DEFAULT_REDIRECT_LIMIT,
     AsyncResponse,
@@ -85,6 +85,7 @@ from .utils import (
     rewind_body,
     should_check_crl,
     should_check_ocsp,
+    super_len,
     urljoin_safe,
 )
 
@@ -221,6 +222,9 @@ class AsyncSession(Session):
         self.resolver = create_async_resolver(resolver)
         #: Internal use, know whether we should/can close it on session close.
         self._own_resolver: bool = resolver != self.resolver
+        # Pass explicit settings to the adapters after URL options have been normalized.
+        if resolver is not None:
+            resolver = self.resolver
 
         #: global timeout configuration
         self.timeout = timeout
@@ -646,6 +650,25 @@ class AsyncSession(Session):
         if isinstance(request, Request):
             raise ValueError("You can only send PreparedRequests.")
 
+        # Preparation cannot await tell(). Record the offset once, including for
+        # direct send() calls. Redirects copy the offset and the adjusted length.
+        if (
+            not isinstance(request._body_position, int)
+            and request.body is not None
+            and hasattr(request.body, "tell")
+            and iscoroutinefunction(request.body.tell)
+        ):
+            try:
+                position = await request.body.tell()
+            except OSError:
+                pass
+            else:
+                request._body_position = position
+                if position and request.headers is not None and "Content-Length" in request.headers:
+                    size = super_len(request.body)
+                    if size:
+                        request.headers["Content-Length"] = str(max(0, size - position))
+
         # Set defaults that the hooks can utilize to ensure they always have
         # the correct parameters to reproduce the previous request.
         kwargs.setdefault("stream", self.stream)
@@ -790,7 +813,10 @@ class AsyncSession(Session):
                     ResourceWarning,
                 )
             await self.close()
-            self.resolver = self.resolver.recycle()
+            resolver = self.resolver.recycle()
+            if resolver is not self.resolver:
+                self.resolver = resolver
+                self._own_resolver = True
             self.mount(
                 "https://",
                 AsyncHTTPAdapter(
@@ -869,7 +895,7 @@ class AsyncSession(Session):
         request.conn_info = _deepcopy_ci(request.conn_info)
 
         # We are leveraging a multiplexed connection
-        if hasattr(r, "lazy") and r.lazy is True:
+        if getattr(r, "lazy", False) is True:
 
             async def _redirect_method_ref(x, y):
                 aiter_gen = self.resolve_redirects(x, y, yield_requests=True, **kwargs)
@@ -911,7 +937,7 @@ class AsyncSession(Session):
         r.elapsed = timedelta(seconds=elapsed)
 
         # Response manipulation hooks
-        r = await async_dispatch_hook("response", hooks, r, **kwargs)  # type: ignore[arg-type]
+        r = await _async_dispatch_response_hook(hooks, r, kwargs)  # type: ignore[arg-type]
 
         # Persist cookies
         if self.allow_incoming_cookies:
@@ -985,9 +1011,11 @@ class AsyncSession(Session):
     ) -> typing.AsyncGenerator[AsyncResponse | PreparedRequest, None]:
         """Receives a Response. Returns a generator of Responses or Requests."""
 
-        hist = []  # keep track of history
-
         url = self.get_redirect_target(resp)
+        if not url:
+            return
+
+        hist = []  # keep track of history
         previous_fragment = urlparse(req.url).fragment
         while url:
             prepared_request = req.copy()
@@ -1020,8 +1048,6 @@ class AsyncSession(Session):
             if url.startswith("//"):
                 assert resp.url is not None
                 target_scheme = parse_scheme(resp.url)
-                if isinstance(target_scheme, bytes):
-                    target_scheme = target_scheme.decode()
                 url = ":".join([target_scheme, url])
 
             # Normalize url case and attach previous fragment if needed (RFC 7231 7.1.2)
@@ -1042,10 +1068,6 @@ class AsyncSession(Session):
                 assert isinstance(url, str), f"urljoin produced {type(url)} instead of str"
             else:
                 url = requote_uri(url)
-
-            # this shouldn't happen, but kept in extreme case of being nice with BC.
-            if isinstance(url, bytes):
-                url = url.decode("utf-8")
 
             prepared_request.url = url
             assert prepared_request.headers is not None
@@ -1122,7 +1144,7 @@ class AsyncSession(Session):
                 # If the initial request was intended to be lazy but didn't meet required criteria
                 # e.g. Setting multiplexed=True, requesting HTTP/1.1 only capable and getting redirected
                 # to an HTTP/2+ endpoint.
-                if hasattr(resp, "lazy") and resp.lazy:
+                if getattr(resp, "lazy", False):
                     await self.gather(resp)
 
                 if self.allow_incoming_cookies:
@@ -1222,17 +1244,6 @@ class AsyncSession(Session):
             prep.__dict__.update(r.__dict__)
             prep.prepare_content_length(prep.body)
             del prep._pending_async_auth
-
-        if (
-            isinstance(prep._body_position, object)
-            and prep.body is not None
-            and hasattr(prep.body, "tell")
-            and iscoroutinefunction(prep.body.tell)
-        ):
-            try:
-                prep._body_position = await prep.body.tell()
-            except OSError:
-                pass
 
         assert prep.url is not None
 

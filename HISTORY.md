@@ -1,6 +1,80 @@
 Release History
 ===============
 
+3.21.6 (2026-12-21)
+-------------------
+
+**Security**
+- `Session` and `AsyncSession` now clear idle HTTPS connections when changing CA bundles, restoring default trust, or enabling or changing a certificate fingerprint for the same origin.
+  Changing TLS settings while the pool is in use remains unsupported. Both clients emit a `SecurityWarning` and the request may reuse the previous settings. Use separate sessions for concurrent requests with different trust requirements. See [GHSA-8mff-7hx7-cg4c](https://github.com/jawah/niquests/security/advisories/GHSA-8mff-7hx7-cg4c).
+- Both clients now reconnect when a request changes or removes a client certificate on an idle pool. Omitting `cert` restores the session or adapter default, if configured.
+
+**Changed**
+- Up to 10% overall throughput performance improvement regardless of the protocol.
+- Both Digest clients now support `qop=auth-int` for buffered bodies and seekable uploads. They prefer `auth` when both modes are offered and send `qop` and `algorithm` as unquoted tokens per RFC 7616.
+- Digest authentication now raises `ValueError` naming the requested algorithm if the runtime disables it or lacks support for it.
+
+**Fixed**
+- Requests using `json=` with MeteorJSON now raise `InvalidJSONError` for NaN and infinities instead of silently sending `null`.
+- Combining two lifecycle hooks with `+` no longer modifies the original hooks.
+- WSGI and ASGI responses now preserve cookies from all `Set-Cookie` headers.
+- Streamed ASGI redirects no longer raise `OSError`, whether redirects are followed or disabled.
+- Closing an unread ASGI response stream now stops the unfinished producer without raising `TypeError`.
+- Streamed downloads now set `download_progress.is_completed` on successful completion. Interrupted or malformed async streams now set `any_error` and remain incomplete.
+- For a declared length of zero, `TransferProgress.percentage` now returns 0% before completion and 100% afterward.
+- When `json()` fails on an undecodable binary response, `text` now stays `None` and `JSONDecodeError.doc` stays empty in both clients.
+- Digest authentication now returns the original 401 for unsupported challenges or when `auth-int` requires replaying a non-seekable upload.
+- Digest authentication now rewinds uploads only for a retry and awaits asynchronous file rewinds before resending the body.
+- Pickling a session now preserves QUIC cache exclusions in both clients. Caches restored from older pickles accept new entries again.
+- To pickle an `AsyncResponse`, first buffer the body with `await response.content`. An unbuffered body now raises `TypeError`, or `MultiplexingError` if the response is still pending.
+- WSGI and ASGI now join repeated `data:` fields in a server-sent event with newlines, preserving empty lines.
+- WSGI and ASGI event streams now handle split UTF-8 characters, mixed CRLF, LF and CR line endings, and empty intermediate chunks. Clearing an event ID now also clears it for subsequent events.
+- WSGI generators can now call `start_response` during iteration for buffered, streamed and server-sent event responses.
+- `Session` now recognizes ASGI coroutine functions, including applications without lifespan support.
+- Both clients now honor `verify=false` in explicit DNS-over-HTTPS resolver URLs, including lists of URLs.
+- WSGI and ASGI now report UTF-8 upload lengths in bytes and accept generators of bytes or text. WSGI apps receive the buffered body without a stale chunked transfer header.
+- Interrupted ASGI response streams now raise `niquests.ConnectionError` before headers or during body reads, preserving the original application exception when present.
+- Cancelling an ASGI request or a pending read now stops its unfinished request task and propagates cancellation. HTTP and SSE streams finish at the final body without cancelling background work.
+- WebSocket and SSE handshakes now respect request timeouts in both ASGI clients. WebSocket connections no longer hang when the app exits unexpectedly. SSE errors now preserve the application exception.
+- On Python 3.10 and earlier, ASGI timeouts now raise `ConnectTimeout` or `ReadTimeout` and clean up the pending task when the transport raises the built-in `TimeoutError`.
+- Closing a synchronous `Session` with an ASGI app now cancels pending tasks and closes the worker event loop after lifespan shutdown.
+- Iterating over an ASGI response's `raw` stream after a partial `read()` now yields the remaining buffered bytes first.
+- Multiplexed requests now run response hooks for every redirect and the final response. A limited `gather()` finishes the selected redirect chain before returning.
+- Strict OCSP and CRL checks in `AsyncSession` now emit a `SecurityWarning` when the responder times out.
+- Cancelling an `AsyncSession` request during an issuer, OCSP or CRL download now propagates `asyncio.CancelledError` without a warning or an increment to the revocation failure count.
+- Both clients now honor cached OCSP and CRL revocations even when repeated failures or rate limits suspend new lookups.
+- Both clients now discard expired OCSP and CRL replies and replies whose signatures could not be decoded. Strict mode emits a `SecurityWarning`.
+- Cached OCSP `UNKNOWN` results now expire after one hour or at the responder's earlier `nextUpdate`. Pickling a session preserves the deadline.
+- Malformed issuer certificates downloaded during revocation checks no longer leak parsing errors. Strict mode emits a `SecurityWarning` and subsequent requests can retry.
+- A failed OCSP request no longer leaves an unusable downloaded issuer on the connection. The next request can fetch a fresh issuer.
+- Full OCSP and CRL caches now evict expired entries first, then the earliest to expire. OCSP keeps known revocations when another entry can be evicted.
+- Non-strict OCSP lookups now resume after a 60-second cooldown. Another cooldown requires ten fresh lookups. Strict checks and cached results remain available throughout.
+- Both clients now send the client certificate when `cert` contains a certificate chain and private key in one PEM string. A missing key raises `SSLError`.
+- The `TLSConfiguration.assert_hostname` type now accepts a hostname, `False` or `None`.
+- HTTP adapters now treat `retries=False` like `retries=0` and raise Niquests exceptions on connection failures. Explicit retry policies retain their behavior.
+- Pyodide now reports interrupted response bodies and read timeouts in both clients. It checks for short transfers when Fetch exposes a comparable content length.
+- Pyodide event streams preserve HTTP status and headers, handle bodyless responses and report interrupted reads. They share the WSGI and ASGI parser for multiline data, event IDs, line endings and split UTF-8 characters.
+- Pyodide WebSockets now handle rejected and timed-out handshakes and release their JavaScript callbacks when either peer closes.
+- Pyodide uploads now preserve bytearray and memoryview chunks from synchronous and asynchronous iterators.
+- Async uploads now send the remaining length of partially read files and replay the same bytes after a 307 or 308 redirect.
+- Both clients now stream decoded gzip uploads and pipes without using the underlying file size as the content length. An explicit length is preserved when the decoded size is unknown.
+- On Windows, both clients now raise `UnrewindableBodyError` when a redirect requires replaying an upload from a pipe, including a gzip-wrapped pipe.
+- `Response.otrailers` now returns empty headers before trailers arrive and when the response has none.
+- Pickling a response now preserves trailers and keeps `Set-Cookie` out of `oheaders`. Older pickles load with empty trailers.
+- `Request.oheaders` now accepts a list of header pairs, just like request preparation.
+- `urljoin_safe` now preserves absolute HTTPS targets when the base URL uses a scheme such as `asgi` or `wsgi`.
+- When an HTTP extension falls back to HTTP or HTTPS proxy settings, both clients now prefer the host-specific proxy over the scheme-wide proxy.
+- Both clients now raise `InvalidSchema` for unsupported `sse+unix://` and `wss+unix://` URLs. Use `psse+unix://` and `ws+unix://` for Unix sockets.
+- Updating an existing entry in a full `SharableLimitedDict` or QUIC cache no longer evicts another entry.
+- `CaseInsensitiveDict.lower_items()` and header comparisons now include all values of repeated headers.
+- Lifecycle hooks now support `get(key, default)` and return `None` for missing keys when no default is given.
+- Both clients now propagate `TypeError` raised inside a hook without calling it twice. Hooks that accept only the event object remain supported.
+- Both clients now close unread responses when a response hook fails or is canceled, including during `gather()`.
+- Both clients now close the replacement DNS resolver on session exit when a caller-supplied resolver was closed. A usable caller-supplied resolver remains open.
+- Both clients now accept upstream urllib3 timeouts with a total limit or default connect and read values.
+- `Session` now propagates `TypeError` raised inside an adapter or its hooks without resending the request.
+- Legacy adapters in modules such as `billing_requests` no longer trigger the Requests migration error.
+
 3.21.5 (2026-12-11)
 -------------------
 

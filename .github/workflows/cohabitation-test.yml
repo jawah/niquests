@@ -1,17 +1,9 @@
 name: Test with Cohabitation
 
-on:
-  push:
-    branches:
-      - main
-  pull_request:
+on: workflow_call
 
 permissions:
   contents: read
-
-concurrency:
-  group: ci-cohabitation-${{ github.ref_name }}
-  cancel-in-progress: true
 
 jobs:
   build:
@@ -32,4 +24,11 @@ jobs:
           pip install nox
       - name: Run tests
         run: |
-          nox -s "test_cohabitation"
+          nox -s test_cohabitation test_transport
+      - name: Upload coverage
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
+        with:
+          name: coverage-data-cohabitation
+          path: ".coverage.*"
+          include-hidden-files: true
+          if-no-files-found: error

@@ -220,6 +220,7 @@ def tests_impl(
 
         session.install(
             f".[{extras}]",
+            "--no-cache-dir",
             "--no-binary",
             "urllib3-future",
             silent=False,
@@ -248,10 +249,15 @@ def tests_impl(
     session.run("python", "--version")
 
     if cohabitation is True:
-        session.run("pip", "install", "urllib3")
+        session.install("urllib3", "requests")
+    if cohabitation is not False:
         session.run("python", "-m", "niquests.help")
-    elif cohabitation is None:
-        session.run("python", "-m", "niquests.help")
+        session.run(
+            "python",
+            "-c",
+            "from niquests import _compat; assert _compat.HAS_LEGACY_URLLIB3 and "
+            f"(_compat.urllib3 is not None) == {bool(cohabitation)}",
+        )
 
     with local_http_stack(session, with_revocation=with_revocation) as processes:
         session.run(
@@ -281,7 +287,8 @@ def tests_impl(
 
 @nox.session(python=["3.7", "3.8", "3.9", "3.10", "3.11", "3.12", "3.13", "3.14", "3.15", "pypy3.11"])
 def test(session: nox.Session) -> None:
-    tests_impl(session)
+    # Exercise MeteorJSON on one CPython version and stdlib JSON on the others.
+    tests_impl(session, extras="socks,ws,speedups" if session.python == "3.12" else "socks,ws")
 
 
 @nox.session(python="3.13")
@@ -323,8 +330,25 @@ def revocation(session: nox.Session) -> None:
     ]
 )
 def test_cohabitation(session: nox.Session) -> None:
-    tests_impl(session, cohabitation=True)
+    # Both runs share the environment. Exercise urllib3_future alone before installing Requests.
     tests_impl(session, cohabitation=None)
+    tests_impl(session, cohabitation=True)
+
+
+@nox.session(python="3.11")
+@nox.parametrize("transport", ["minimum", "utls"])
+def test_transport(session: nox.Session, transport: str) -> None:
+    """Exercise version-specific WebSocket and TLS behavior on loopback."""
+    if transport == "minimum":
+        session.install("-r", "requirements-dev.txt", "urllib3.future[ws]==2.13.903")
+        tests = ["tests/test_lowlevel.py", "-k", "tls_configuration or (TestH2WebSocketErrors and ws_stall)"]
+    else:
+        session.install("-r", "requirements-dev.txt", "urllib3.future[utls]")
+        session.env["URLLIB3_FUTURE_SSL_BACKEND"] = "utls"
+        session.run("python", "-c", "from niquests.utils import BACKEND; assert BACKEND == 'utls'")
+        tests = ["tests/test_requests.py::TestRequests::test_default_request_headers"]
+
+    session.run("python", "-m", "coverage", "run", "--parallel-mode", "-m", "pytest", *tests)
 
 
 @nox.session
