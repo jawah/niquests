@@ -150,11 +150,50 @@ except ImportError:
 
 
 _TLS_SCHEMES = frozenset(("https", "sse", "wss"))
+_TLS_VERIFY_UNSET = object()
 _BUSY_POOL_TLS_WARNING = (
     "Changing TLS settings for {host} while the connection pool is in use is unsupported. "
     "This request may reuse a connection with the previous TLS settings or client certificate. "
     "Use a separate session for different TLS settings."
 )
+
+
+def _configure_tls_verify(conn: HTTPSConnectionPool | AsyncHTTPSConnectionPool, verify: TLSVerifyType | None) -> bool:
+    """Apply server trust settings and signal when pooled connections must be cleared."""
+    if getattr(conn, "_niquests_verify", _TLS_VERIFY_UNSET) == verify:
+        return getattr(conn, "_niquests_tls_pending", False)
+
+    ca_certs = ca_cert_dir = ca_cert_data = fingerprint = None
+    if isinstance(verify, bytes):
+        ca_cert_data = verify.decode("utf-8")
+    elif isinstance(verify, str) and "-----BEGIN CERTIFICATE-----" in verify:
+        ca_cert_data = verify
+    elif isinstance(verify, str) and verify.startswith(("sha256_", "sha1_")) and len(verify) in (71, 45):
+        fingerprint = verify.split("_", 1)[1]
+    elif verify and isinstance(verify, (str, os.PathLike)):
+        location = os.fspath(verify)
+        if not os.path.exists(location):
+            raise OSError(f"Could not find a suitable TLS CA certificate bundle, invalid path: {location}")
+        if os.path.isdir(location):
+            ca_cert_dir = location
+        else:
+            ca_certs = location
+    elif verify:
+        ca_cert_data = wassima.generate_ca_bundle()
+
+    # Retain any pin supplied by an adapter when a per-request pin is removed.
+    if not hasattr(conn, "_niquests_verify"):
+        setattr(conn, "_niquests_default_fingerprint", conn.assert_fingerprint)
+
+    # Keep the adapter's effective verify value separate from a pending pool reset.
+    setattr(conn, "_niquests_tls_pending", True)
+    conn.cert_reqs = "CERT_REQUIRED" if verify and fingerprint is None else "CERT_NONE"
+    conn.ca_certs = ca_certs
+    conn.ca_cert_dir = ca_cert_dir
+    conn.ca_cert_data = ca_cert_data
+    conn.assert_fingerprint = fingerprint or getattr(conn, "_niquests_default_fingerprint", None)
+    setattr(conn, "_niquests_verify", verify)
+    return True
 
 
 def _split_client_pem(pem: str) -> tuple[str, str]:
@@ -163,6 +202,51 @@ def _split_client_pem(pem: str) -> tuple[str, str]:
     if key is None:
         raise SSLError("The client certificate PEM does not contain a private key.")
     return pem[: key.start()] + pem[key.end() :], key.group()
+
+
+def _configure_tls(
+    conn: HTTPSConnectionPool | AsyncHTTPSConnectionPool, verify: TLSVerifyType | None, cert: TLSClientCertType | None
+) -> bool:
+    need_reboot_conn = _configure_tls_verify(conn, verify)
+    default_cert = getattr(conn, "_niquests_default_cert", None)
+
+    if cert:
+        if isinstance(cert, str) and "-----BEGIN CERTIFICATE-----" in cert:
+            cert = _split_client_pem(cert)
+
+        cert_file = key_file = cert_data = key_data = password = None
+        if isinstance(cert, str):
+            cert_file = cert
+        else:
+            if "-----BEGIN CERTIFICATE-----" in cert[0]:
+                cert_data, key_data = cert[:2]
+            else:
+                cert_file, key_file = cert[:2]
+            if len(cert) == 3:
+                password = cert[2]  # type: ignore[misc]
+
+        if cert_file and not os.path.exists(cert_file):
+            raise OSError(f"Could not find the TLS certificate file, invalid path: {cert_file}")
+        if key_file and not os.path.exists(key_file):
+            raise OSError(f"Could not find the TLS key file, invalid path: {key_file}")
+
+        identity = cert_file, key_file, cert_data, key_data, password
+    elif default_cert is not None:
+        # Removing a request override restores any identity supplied by the adapter.
+        identity = default_cert
+        delattr(conn, "_niquests_default_cert")
+    else:
+        return need_reboot_conn
+
+    current = conn.cert_file, conn.key_file, conn.cert_data, conn.key_data, conn.key_password
+    if current == identity:
+        return need_reboot_conn
+    if default_cert is None:
+        setattr(conn, "_niquests_default_cert", current)
+
+    setattr(conn, "_niquests_tls_pending", True)
+    conn.cert_file, conn.key_file, conn.cert_data, conn.key_data, conn.key_password = identity
+    return True
 
 
 def _normalize_retries(max_retries: RetryType) -> RetryType:
@@ -573,110 +657,13 @@ class HTTPAdapter(BaseAdapter):
         if scheme not in _TLS_SCHEMES:
             return
 
-        need_reboot_conn: bool = False
-        verify_witness_bit: bool = getattr(conn, "_niquests_verify", object()) == verify
-
-        if not verify_witness_bit:
-            if verify:
-                cert_loc: str | None = None
-                cert_data: str | None = wassima.generate_ca_bundle()
-                assert_fingerprint: str | None = None
-
-                if isinstance(verify, str):
-                    if "-----BEGIN CERTIFICATE-----" in verify:
-                        cert_data = verify
-                        verify = True
-                    elif verify.startswith("sha256_") or verify.startswith("sha1_"):
-                        if len(verify) in [71, 45]:
-                            assert_fingerprint = verify.split("_", 1)[-1]
-                            verify = False
-                            cert_data = None
-
-                if isinstance(verify, bytes):
-                    cert_data = verify.decode("utf-8")
-                else:
-                    # Allow self-specified cert location.
-                    # Plain str path
-                    if isinstance(verify, str):
-                        cert_loc = verify
-                    # or path-like obj, that should have __fspath__
-                    elif hasattr(verify, "__fspath__"):
-                        cert_loc = verify.__fspath__()
-
-                    if isinstance(cert_loc, str) and not os.path.exists(cert_loc):
-                        raise OSError(f"Could not find a suitable TLS CA certificate bundle, invalid path: {cert_loc}")
-
-                if not assert_fingerprint:
-                    if conn.cert_reqs != "CERT_REQUIRED":
-                        need_reboot_conn = True
-
-                    conn.cert_reqs = "CERT_REQUIRED"
-                else:
-                    if conn.cert_reqs != "CERT_NONE" or (conn.assert_fingerprint != assert_fingerprint and not conn.is_idle):
-                        need_reboot_conn = True
-
-                    conn.cert_reqs = "CERT_NONE"
-
-                if cert_data and cert_loc is None:
-                    conn.ca_certs = None
-                    conn.ca_cert_dir = None
-                    conn.ca_cert_data = cert_data
-                elif cert_loc:
-                    if not os.path.isdir(cert_loc):
-                        conn.ca_certs = cert_loc
-                    else:
-                        conn.ca_cert_dir = cert_loc
-                else:
-                    conn.assert_fingerprint = assert_fingerprint
-            else:
-                if conn.cert_reqs != "CERT_NONE":
-                    need_reboot_conn = True
-
-                conn.cert_reqs = "CERT_NONE"
-                conn.ca_certs = None
-                conn.ca_cert_dir = None
-                conn.ca_cert_data = None
-
-            setattr(conn, "_niquests_verify", verify)
-        if cert:
-            if isinstance(cert, str) and "-----BEGIN CERTIFICATE-----" in cert:
-                cert = _split_client_pem(cert)
-
-            if not isinstance(cert, str):
-                if "-----BEGIN CERTIFICATE-----" in cert[0]:
-                    if conn.cert_data != cert[0] or conn.key_data != cert[1]:
-                        need_reboot_conn = True
-                    conn.cert_data = cert[0]
-                    conn.key_data = cert[1]
-                else:
-                    if conn.cert_file != cert[0] or conn.key_file != cert[1]:
-                        need_reboot_conn = True
-                    conn.cert_file = cert[0]
-                    conn.key_file = cert[1]
-
-                if len(cert) == 3:
-                    cert_pwd = cert[2]  # type: ignore[misc]
-                    if conn.key_password != cert_pwd:
-                        need_reboot_conn = True
-
-                    conn.key_password = cert_pwd
-                else:
-                    if conn.key_password is not None:
-                        conn.key_password = None
-                        need_reboot_conn = True
-            else:
-                conn.cert_file = cert
-                conn.key_file = None
-                conn.key_password = None
-            if conn.cert_file and not os.path.exists(conn.cert_file):
-                raise OSError(f"Could not find the TLS certificate file, invalid path: {conn.cert_file}")
-            if conn.key_file and not os.path.exists(conn.key_file):
-                raise OSError(f"Could not find the TLS key file, invalid path: {conn.key_file}")
+        need_reboot_conn = _configure_tls(conn, verify, cert)
 
         if need_reboot_conn:
             if conn.is_idle:
                 if conn.pool is not None and conn.pool.qsize():
                     conn.pool.clear()
+                setattr(conn, "_niquests_tls_pending", False)
             else:
                 warnings.warn(_BUSY_POOL_TLS_WARNING.format(host=conn.host), SecurityWarning)
 
@@ -1621,107 +1608,7 @@ class AsyncHTTPAdapter(AsyncBaseAdapter):
         if scheme not in _TLS_SCHEMES:
             return False
 
-        need_reboot_conn: bool = False
-        verify_witness_bit: bool = getattr(conn, "_niquests_verify", object()) == verify
-
-        if not verify_witness_bit:
-            if verify:
-                cert_loc: str | None = None
-                cert_data: str | None = wassima.generate_ca_bundle()
-                assert_fingerprint: str | None = None
-
-                if isinstance(verify, str):
-                    if "-----BEGIN CERTIFICATE-----" in verify:
-                        cert_data = verify
-                        verify = True
-                    elif verify.startswith("sha256_") or verify.startswith("sha1_"):
-                        if len(verify) in [71, 45]:
-                            assert_fingerprint = verify.split("_", 1)[-1]
-                            verify = False
-                            cert_data = None
-
-                if isinstance(verify, bytes):
-                    cert_data = verify.decode("utf-8")
-                else:
-                    # Allow self-specified cert location.
-                    if isinstance(verify, str):
-                        cert_loc = verify
-
-                    elif hasattr(verify, "__fspath__"):
-                        cert_loc = verify.__fspath__()
-
-                    if isinstance(cert_loc, str) and not os.path.exists(cert_loc):
-                        raise OSError(f"Could not find a suitable TLS CA certificate bundle, invalid path: {cert_loc}")
-
-                if not assert_fingerprint:
-                    if conn.cert_reqs != "CERT_REQUIRED":
-                        need_reboot_conn = True
-
-                    conn.cert_reqs = "CERT_REQUIRED"
-                else:
-                    if conn.cert_reqs != "CERT_NONE" or (conn.assert_fingerprint != assert_fingerprint and not conn.is_idle):
-                        need_reboot_conn = True
-
-                    conn.cert_reqs = "CERT_NONE"
-
-                if cert_data and cert_loc is None:
-                    conn.ca_certs = None
-                    conn.ca_cert_dir = None
-                    conn.ca_cert_data = cert_data
-                elif cert_loc:
-                    if not os.path.isdir(cert_loc):
-                        conn.ca_certs = cert_loc
-                    else:
-                        conn.ca_cert_dir = cert_loc
-                else:
-                    conn.assert_fingerprint = assert_fingerprint
-            else:
-                if conn.cert_reqs != "CERT_NONE":
-                    need_reboot_conn = True
-
-                conn.cert_reqs = "CERT_NONE"
-                conn.ca_certs = None
-                conn.ca_cert_dir = None
-                conn.ca_cert_data = None
-
-            setattr(conn, "_niquests_verify", verify)
-
-        if cert:
-            if isinstance(cert, str) and "-----BEGIN CERTIFICATE-----" in cert:
-                cert = _split_client_pem(cert)
-
-            if not isinstance(cert, str):
-                if "-----BEGIN CERTIFICATE-----" in cert[0]:
-                    if conn.cert_data != cert[0] or conn.key_data != cert[1]:
-                        need_reboot_conn = True
-                    conn.cert_data = cert[0]
-                    conn.key_data = cert[1]
-                else:
-                    if conn.cert_file != cert[0] or conn.key_file != cert[1]:
-                        need_reboot_conn = True
-                    conn.cert_file = cert[0]
-                    conn.key_file = cert[1]
-
-                if len(cert) == 3:
-                    cert_pwd = cert[2]  # type: ignore[misc]
-                    if conn.key_password != cert_pwd:
-                        need_reboot_conn = True
-
-                    conn.key_password = cert_pwd
-                else:
-                    if conn.key_password is not None:
-                        conn.key_password = None
-                        need_reboot_conn = True
-            else:
-                conn.cert_file = cert
-                conn.key_file = None
-                conn.key_password = None
-            if conn.cert_file and not os.path.exists(conn.cert_file):
-                raise OSError(f"Could not find the TLS certificate file, invalid path: {conn.cert_file}")
-            if conn.key_file and not os.path.exists(conn.key_file):
-                raise OSError(f"Could not find the TLS key file, invalid path: {conn.key_file}")
-
-        return need_reboot_conn
+        return _configure_tls(conn, verify, cert)
 
     def build_response(self, req: PreparedRequest, resp: BaseAsyncHTTPResponse | ResponsePromise) -> AsyncResponse:
         """Builds a :class:`Response <requests.Response>` object from a urllib3
@@ -1951,6 +1838,7 @@ class AsyncHTTPAdapter(AsyncBaseAdapter):
                     if conn.is_idle:
                         if conn.pool is not None and conn.pool.qsize():
                             await conn.pool.clear()
+                        setattr(conn, "_niquests_tls_pending", False)
                     else:
                         warnings.warn(_BUSY_POOL_TLS_WARNING.format(host=conn.host), SecurityWarning)
 

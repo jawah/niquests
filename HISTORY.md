@@ -5,9 +5,9 @@ Release History
 -------------------
 
 **Security**
-- Changes to `verify` may not take effect when `Session` or `AsyncSession` reuses an HTTPS connection to the same origin.
-  Both clients emit a `SecurityWarning` when TLS verification changes on a busy pool, including when switching certificate fingerprints.
-  The request continues and may reuse the previous TLS settings. See [GHSA-8mff-7hx7-cg4c](https://github.com/jawah/niquests/security/advisories/GHSA-8mff-7hx7-cg4c).
+- `Session` and `AsyncSession` now clear idle HTTPS connections when changing CA bundles, restoring default trust, or enabling or changing a certificate fingerprint for the same origin.
+  Changing TLS settings while the pool is in use remains unsupported. Both clients emit a `SecurityWarning` and the request may reuse the previous settings. Use separate sessions for concurrent requests with different trust requirements. See [GHSA-8mff-7hx7-cg4c](https://github.com/jawah/niquests/security/advisories/GHSA-8mff-7hx7-cg4c).
+- Both clients now reconnect when a request changes or removes a client certificate on an idle pool. Omitting `cert` restores the session or adapter default, if configured.
 
 **Changed**
 - Up to 10% overall throughput performance improvement regardless of the protocol.
