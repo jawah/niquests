@@ -62,6 +62,16 @@ def echo():
     )
 
 
+@app.route("/cookies", methods=["GET", "POST"])
+def cookies():
+    if request.method == "GET":
+        return jsonify(dict(request.cookies))
+    resp = FlaskResponse(status=302, headers={"Location": "/cookies"})
+    resp.set_cookie("flavor", "lime")
+    resp.set_cookie("color", "green")
+    return resp
+
+
 @app.route("/redirect-me")
 def redirect_me():
     return FlaskResponse(status=302, headers={"Location": "/path/to/home"})
@@ -77,6 +87,18 @@ def test_wsgi_basic():
         resp = s.get("/hello?foo=bar")
         assert resp.status_code == 200
         assert resp.json()["path"] == "/hello"
+
+
+@pytest.mark.parametrize("allow_incoming_cookies", (True, False))
+def test_wsgi_cookies(allow_incoming_cookies):
+    cookies = {"flavor": "lime", "color": "green"}
+    expected = cookies if allow_incoming_cookies else {}
+    with Session(app=app, allow_incoming_cookies=allow_incoming_cookies) as s:
+        resp = s.post("/cookies")
+        assert resp.history[0].cookies.get_dict() == cookies
+        assert resp.json() == expected
+        assert s.cookies.get_dict() == expected
+        assert s.get("/cookies").json() == expected
 
 
 def test_wsgi_retries():

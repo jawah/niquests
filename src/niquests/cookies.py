@@ -21,6 +21,7 @@ from http.cookies import Morsel
 from urllib.parse import urlparse, urlunparse
 
 from .packages.urllib3 import BaseHTTPResponse
+from .packages.urllib3._collections import HTTPHeaderDict
 from .utils import parse_scheme
 
 if typing.TYPE_CHECKING:
@@ -161,14 +162,17 @@ def extract_cookies_to_jar(
     if request is None or response is None:
         raise ValueError("Attempt to extract cookie from undefined request and/or response")
 
-    if not (hasattr(response, "_original_response") and response._original_response):
+    if getattr(response, "_original_response", None):
+        headers = response._original_response.msg
+    elif isinstance(getattr(response, "headers", None), HTTPHeaderDict):
+        # WSGI and ASGI expose the original header fields directly.
+        headers = response.headers
+    else:
         return
-    if "Set-Cookie" not in response._original_response.msg:
+    if "Set-Cookie" not in headers:
         return
-    # the _original_response field is the wrapped httplib.HTTPResponse object,
     req = MockRequest(request)
-    # pull out the HTTPMessage with the headers and put it in the mock:
-    res = MockResponse(response._original_response.msg)  # type: ignore[attr-defined]
+    res = MockResponse(headers)
     jar.extract_cookies(res, req)  # type: ignore[arg-type]
 
 

@@ -83,6 +83,19 @@ async def echo(request: Request):
     }
 
 
+@app.get("/cookies")
+async def cookies(request: Request):
+    return request.cookies
+
+
+@app.post("/cookies")
+async def set_cookies():
+    resp = JSONResponse({"ok": True})
+    resp.set_cookie("flavor", "lime")
+    resp.set_cookie("color", "green")
+    return resp
+
+
 @app.get("/redirect-me")
 async def redirect_me():
     return RedirectResponse(url="/path/to/home", status_code=302)
@@ -100,6 +113,20 @@ async def test_asgi_basic():
         assert resp.status_code == 200
         assert resp.json()["path"] == "/hello"
         assert resp.json()["query"] == "foo=bar&channels=0&channels=3"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", (True, False))
+async def test_asgi_cookies(stream):
+    cookies = {"flavor": "lime", "color": "green"}
+    async with AsyncSession(app=app) as s:
+        resp = await s.post("/cookies", stream=stream)
+        assert resp.cookies.get_dict() == cookies
+        if stream:
+            body = b"".join([chunk async for chunk in await resp.iter_content(8)])
+            assert json.loads(body) == {"ok": True}
+        assert s.cookies.get_dict() == cookies
+        assert (await s.get("/cookies")).json() == cookies
 
 
 @pytest.mark.asyncio
@@ -159,6 +186,17 @@ def test_thread_asgi_basic():
         assert resp.status_code == 200
         assert resp.json()["path"] == "/hello"
         assert resp.json()["query"] == "foo=bar&channels=0&channels=3"
+
+
+@pytest.mark.parametrize("allow_incoming_cookies", (True, False))
+def test_thread_asgi_cookies(allow_incoming_cookies):
+    cookies = {"flavor": "lime", "color": "green"}
+    expected = cookies if allow_incoming_cookies else {}
+    with Session(app=app, allow_incoming_cookies=allow_incoming_cookies) as s:
+        resp = s.post("/cookies")
+        assert resp.cookies.get_dict() == cookies
+        assert s.get("/cookies").json() == expected
+        assert s.cookies.get_dict() == expected
 
 
 def test_thread_asgi_retries():

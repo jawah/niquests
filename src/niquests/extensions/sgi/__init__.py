@@ -4,7 +4,9 @@ import typing
 
 from ..._constant import DEFAULT_RETRIES
 from ...adapters import BaseAdapter
+from ...cookies import extract_cookies_to_jar
 from ...models import PreparedRequest, Response
+from ...packages.urllib3._collections import HTTPHeaderDict
 from ...packages.urllib3.exceptions import MaxRetryError
 from ...packages.urllib3.response import BytesQueueBuffer
 from ...packages.urllib3.response import HTTPResponse as BaseHTTPResponse
@@ -21,7 +23,7 @@ from io import BytesIO
 class _WSGIRawIO:
     """File-like wrapper around a WSGI response iterator for streaming."""
 
-    def __init__(self, generator: typing.Generator[bytes, None, None], headers: list[tuple[str, str]]) -> None:
+    def __init__(self, generator: typing.Generator[bytes, None, None], headers: HTTPHeaderDict) -> None:
         self._generator = generator
         self._buffer = BytesQueueBuffer()
         self._closed = False
@@ -199,16 +201,18 @@ class WebServerGatewayInterface(BaseAdapter):
 
         ext = WSGISSEExtension(generate())
 
+        headers = HTTPHeaderDict(response_headers)
         response = Response()
         response.status_code = status_code
-        response.headers = CaseInsensitiveDict(response_headers)
+        response.headers = CaseInsensitiveDict(headers)
         response.request = request
         response.url = original_url
         response.encoding = response.headers.get("content-type", "utf-8")  # type: ignore[assignment]
 
-        raw_io = _WSGIRawIO(iter([]), response_headers)  # type: ignore[arg-type]
+        raw_io = _WSGIRawIO(iter([]), headers)  # type: ignore[arg-type]
         raw_io.extension = ext
         response.raw = raw_io  # type: ignore
+        extract_cookies_to_jar(response.cookies, request, response.raw)
         response._content = False
         response._content_consumed = False
 
@@ -238,10 +242,11 @@ class WebServerGatewayInterface(BaseAdapter):
 
         result = self.app(environ, start_response)
 
+        headers = HTTPHeaderDict(response_headers)
         response = Response()
 
         response.status_code = status_code
-        response.headers = CaseInsensitiveDict(response_headers)
+        response.headers = CaseInsensitiveDict(headers)
         response.request = request
         response.url = request.url
         response.encoding = response.headers.get("content-type", "utf-8")  # type: ignore[assignment]
@@ -254,7 +259,8 @@ class WebServerGatewayInterface(BaseAdapter):
                 if hasattr(result, "close"):
                     result.close()
 
-        response.raw = _WSGIRawIO(generate(), response_headers)  # type: ignore
+        response.raw = _WSGIRawIO(generate(), headers)  # type: ignore
+        extract_cookies_to_jar(response.cookies, request, response.raw)
 
         if stream:
             response._content = False  # Indicate content not yet consumed

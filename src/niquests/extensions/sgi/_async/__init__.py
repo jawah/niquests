@@ -8,9 +8,11 @@ from concurrent.futures import Future
 
 from ...._constant import DEFAULT_RETRIES
 from ....adapters import AsyncBaseAdapter, BaseAdapter
+from ....cookies import extract_cookies_to_jar
 from ....exceptions import ConnectTimeout, ReadTimeout
 from ....models import AsyncResponse, PreparedRequest, Response
 from ....packages.urllib3._async.response import AsyncHTTPResponse as BaseHTTPResponse
+from ....packages.urllib3._collections import HTTPHeaderDict
 from ....packages.urllib3.contrib.ssa._timeout import timeout as asyncio_timeout
 from ....packages.urllib3.exceptions import MaxRetryError
 from ....packages.urllib3.response import BytesQueueBuffer
@@ -39,7 +41,7 @@ class _ASGIRawIO:
         self._closed = False
         self._finished = False
         self._task: asyncio.Task | None = None
-        self.headers: dict | None = None
+        self.headers: HTTPHeaderDict | None = None
         self.extension: typing.Any = None
 
     async def read(self, amt: int | None = None, decode_content: bool = True) -> bytes:
@@ -269,7 +271,7 @@ class AsyncServerGatewayInterface(AsyncBaseAdapter):
 
         status_code = start_message["status"]
         response_headers = start_message.get("headers", [])
-        headers_dict = {k.decode("latin-1"): v.decode("latin-1") for k, v in response_headers}
+        headers_dict = HTTPHeaderDict((k.decode("latin-1"), v.decode("latin-1")) for k, v in response_headers)
 
         response = Response()
         response.status_code = status_code
@@ -282,6 +284,7 @@ class AsyncServerGatewayInterface(AsyncBaseAdapter):
         raw_io.headers = headers_dict
         raw_io.extension = ext
         response.raw = raw_io  # type: ignore
+        extract_cookies_to_jar(response.cookies, request, response.raw)
         response._content = False
         response._content_consumed = False
 
@@ -392,7 +395,7 @@ class AsyncServerGatewayInterface(AsyncBaseAdapter):
                         response_headers = message.get("headers", [])
                         break
 
-            headers_dict = {k.decode("latin-1"): v.decode("latin-1") for k, v in response_headers}
+            headers_dict = HTTPHeaderDict((k.decode("latin-1"), v.decode("latin-1")) for k, v in response_headers)
 
             raw_io = _ASGIRawIO(response_queue, response_complete, timeout)
             raw_io.headers = headers_dict
@@ -405,6 +408,7 @@ class AsyncServerGatewayInterface(AsyncBaseAdapter):
             response.url = request.url
             response.encoding = response.headers.get("content-type", "utf-8")  # type: ignore[assignment]
             response.raw = raw_io  # type: ignore
+            extract_cookies_to_jar(response.cookies, request, response.raw)
             response._content = False
             response._content_consumed = False
             _swap_context(response)
@@ -469,7 +473,7 @@ class AsyncServerGatewayInterface(AsyncBaseAdapter):
         if self.raise_app_exceptions and get_exception() is not None:
             raise get_exception()  # type: ignore
 
-        headers_dict = {k.decode("latin-1"): v.decode("latin-1") for k, v in response_headers}
+        headers_dict = HTTPHeaderDict((k.decode("latin-1"), v.decode("latin-1")) for k, v in response_headers)
 
         response = Response()
         response.status_code = status_code
@@ -480,6 +484,7 @@ class AsyncServerGatewayInterface(AsyncBaseAdapter):
         response._content = b"".join(body_chunks)
         response.raw = _ASGIRawIO(response_queue, response_complete, timeout)  # type: ignore
         response.raw.headers = headers_dict
+        extract_cookies_to_jar(response.cookies, request, response.raw)
 
         _swap_context(response)
 
