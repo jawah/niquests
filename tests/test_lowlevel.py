@@ -1364,6 +1364,14 @@ async def test_async_tls_client_certificate_is_per_request(tls_server):
         assert "X-Client-Cert" not in (await session.get(tls_server.url)).headers
 
 
+def test_requests_adapter_migration(httpbin):
+    adapters = pytest.importorskip("requests.adapters")
+    with niquests.Session() as s:
+        s.mount(httpbin(), adapters.HTTPAdapter())
+        with pytest.raises(TypeError, match="Requests adapter into a Niquests session"):
+            s.get(httpbin("get"))
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("client", ["sync", "async"])
 @pytest.mark.parametrize(

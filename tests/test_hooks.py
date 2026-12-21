@@ -144,6 +144,29 @@ async def test_response_hook_type_error(httpbin, client, stream):
     assert [r.status_code for r in calls] == [200]
 
 
+@pytest.mark.parametrize("event", ["pre_send", "on_upload", "early_response"])
+def test_send_hook_type_error(event):
+    error = TypeError("nested() got an unexpected keyword argument 'multiplexed'")
+
+    def fail(value):
+        raise error
+
+    server = Server.text_response_server(
+        "HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        host="127.0.0.1",
+        request_timeout=0.1,
+        requests_to_handle=2,
+    )
+    with server as (host, port), niquests.Session(retries=0, timeout=5) as s:
+        s.trust_env = False
+        url = f"http://{host}:{port}/"
+        with pytest.raises(TypeError) as exc:
+            s.post(url, data=b"payload", hooks={event: fail})
+        assert exc.value is error
+        assert s.get(url).status_code == 200
+    assert sum(request.startswith(b"POST ") for request in server.handler_results) == (0 if event == "pre_send" else 1)
+
+
 def test_response_hook_error_during_close():
     closed = False
     error = ValueError("hook failed")

@@ -2356,6 +2356,19 @@ class TestRequests:
             async_adapter = AsyncHTTPAdapter(max_in_flight_multiplexed=1)
         await async_adapter.close()
 
+    def test_legacy_adapter_send(self, httpbin):
+        # The module name test_requests must not be mistaken for requests.adapters.
+        class LegacyAdapter(HTTPAdapter):
+            def send(self, request, stream=False, timeout=None, verify=True, cert=None, proxies=None):
+                return super().send(request, stream, timeout, verify, cert, proxies)
+
+        with Session() as s:
+            adapter = LegacyAdapter()
+            s.mount(httpbin(), adapter)
+            with s.post(httpbin("post"), data=b"payload", stream=True, timeout=5) as r:
+                assert r.connection is adapter
+                assert r.json()["data"] == "payload"
+
     def test_adapter_pickling(self, httpbin):
         retry = urllib3.util.Retry(total=1, status_forcelist=[503])
         with niquests.Session(retries=retry, disable_http2=True, disable_http3=True) as s:

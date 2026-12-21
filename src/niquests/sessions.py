@@ -1618,8 +1618,16 @@ class Session:
         try:
             # Send the request
             r = adapter.send(request, **kwargs)
-        except TypeError:
-            if "requests." in str(type(adapter)):
+        except TypeError as exc:
+            # Only retry a rejected keyword. Once send() has run, the server may
+            # already have received the request, even if a hook raised TypeError.
+            if (
+                exc.__traceback__ is None
+                or exc.__traceback__.tb_next is not None
+                or "unexpected keyword argument" not in str(exc)
+            ):
+                raise
+            if any(cls.__module__ == "requests.adapters" for cls in type(adapter).__mro__):
                 # this is required because some people may do an incomplete migration.
                 # this will hint them appropriately.
                 raise TypeError(
