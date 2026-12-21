@@ -74,6 +74,7 @@ def issue_leaf(
     serial_number: int,
     now: datetime,
     include_ocsp: bool,
+    include_crl: bool = False,
 ) -> x509.Certificate:
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, f"{name}.httpbin.local")])
@@ -102,7 +103,7 @@ def issue_leaf(
         .add_extension(x509.SubjectAlternativeName([x509.DNSName(f"{name}.httpbin.local")]), critical=False)
         .add_extension(x509.AuthorityInformationAccess(access_descriptions), critical=False)
     )
-    if not include_ocsp:
+    if include_crl:
         builder = builder.add_extension(
             x509.CRLDistributionPoints(
                 [
@@ -182,6 +183,7 @@ def generate(directory: Path = DIRECTORY) -> None:
             serial_number=serial,
             now=now,
             include_ocsp=name.endswith("-ocsp"),
+            include_crl=name.endswith("-crl"),
         )
         if name in revocation_reasons:
             revoked_certificates.append((certificate, revocation_reasons[name]))
