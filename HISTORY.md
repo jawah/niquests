@@ -56,6 +56,7 @@ Release History
 - Pyodide uploads now preserve bytearray and memoryview chunks from synchronous and asynchronous iterators.
 - Async uploads now send the remaining length of partially read files and replay the same bytes after a 307 or 308 redirect.
 - Both clients now stream decoded gzip uploads and pipes without using the underlying file size as the content length. An explicit length is preserved when the decoded size is unknown.
+- On Windows, both clients now raise `UnrewindableBodyError` when a redirect requires replaying an upload from a pipe, including a gzip-wrapped pipe.
 - `Response.otrailers` now returns empty headers before trailers arrive and when the response has none.
 - Pickling a response now preserves trailers and keeps `Set-Cookie` out of `oheaders`. Older pickles load with empty trailers.
 - `Request.oheaders` now accepts a list of header pairs, just like request preparation.
