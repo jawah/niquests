@@ -14,12 +14,14 @@ import datetime
 # Implicit import within threads may cause LookupError when standard library is in a ZIP,
 # such as in Embedded Python. See https://github.com/psf/requests/issues/3578.
 import encodings.idna  # noqa: F401
+import json as _stdlib_json
+import math
 import warnings
 
 try:
     import meteorjson as _json  # type: ignore[import]
 except ImportError:
-    import json as _json
+    _json = _stdlib_json
 
 import typing
 
@@ -27,6 +29,8 @@ if typing.TYPE_CHECKING:
     from typing_extensions import Literal
 
 from collections.abc import Mapping
+from dataclasses import fields, is_dataclass
+from enum import Enum
 from http import cookiejar as cookielib
 from io import UnsupportedOperation
 from urllib.parse import urlencode, urlsplit, urlunparse
@@ -135,6 +139,24 @@ REDIRECT_STATI = (
 DEFAULT_REDIRECT_LIMIT = 30
 CONTENT_CHUNK_SIZE = 10 * 1024
 ITER_CHUNK_SIZE = -1
+
+
+def _check_json_floats(value: typing.Any) -> None:
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError("Out of range float values are not JSON compliant")
+    elif isinstance(value, dict):
+        for item in value.values():
+            _check_json_floats(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _check_json_floats(item)
+    elif isinstance(value, Enum):
+        _check_json_floats(value.value)
+    elif is_dataclass(value):
+        for field in fields(value):
+            if not field.name.startswith("_"):
+                _check_json_floats(getattr(value, field.name))
 
 
 class _LineDecoder:
@@ -565,13 +587,16 @@ class PreparedRequest:
                 if not isinstance(body, (str, bytes)):
                     raise TypeError("The configured JSON encoder must return str or bytes.")
             else:
-                json_kwargs = {}
-
-                if not hasattr(_json, "meteorjson"):
-                    json_kwargs["allow_nan"] = False
-
                 try:
-                    body = _json.dumps(json, **json_kwargs)
+                    if _json is _stdlib_json:
+                        body = _stdlib_json.dumps(json, allow_nan=False)
+                    else:
+                        encoded = _json.dumps(json)
+                        # MeteorJSON encodes non-finite floats as null. Only inspect
+                        # the input when the encoded payload could contain one.
+                        if b"null" in encoded:
+                            _check_json_floats(json)
+                        body = encoded
                 except ValueError as ve:
                     raise InvalidJSONError(ve, request=self)
 

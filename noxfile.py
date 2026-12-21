@@ -281,7 +281,8 @@ def tests_impl(
 
 @nox.session(python=["3.7", "3.8", "3.9", "3.10", "3.11", "3.12", "3.13", "3.14", "3.15", "pypy3.11"])
 def test(session: nox.Session) -> None:
-    tests_impl(session)
+    # Exercise MeteorJSON on one CPython version and stdlib JSON on the others.
+    tests_impl(session, extras="socks,ws,speedups" if session.python == "3.12" else "socks,ws")
 
 
 @nox.session(python="3.13")

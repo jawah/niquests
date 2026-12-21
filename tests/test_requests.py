@@ -2285,6 +2285,16 @@ class TestRequests:
         assert "application/json" in r.request.headers["Content-Type"]
         assert {"life": 42} == r.json()["json"]
 
+    def test_post_pre_encoded_json(self, httpbin):
+        payload = b'{"life":  42}'
+        r = niquests.post(httpbin("post"), json=payload)
+
+        assert r.status_code == 200
+        body = r.json()
+        assert body["data"] == payload.decode()
+        assert body["json"] == {"life": 42}
+        assert "application/json" in body["headers"]["Content-Type"]
+
     def test_json_param_post_should_not_override_data_param(self, httpbin):
         r = niquests.Request(
             method="POST",
@@ -3168,10 +3178,34 @@ class TestPreparingURLs:
         p = r.prepare()
         assert p.url == expected
 
-    def test_post_json_nan(self, httpbin):
-        data = {"foo": float("nan")}
-        with pytest.raises(niquests.exceptions.InvalidJSONError):
+    @pytest.mark.parametrize("data", ({"foo": float("nan")}, float("inf"), {"items": [None, (1, float("-inf"))]}))
+    def test_post_json_nan(self, httpbin, data):
+        with pytest.raises(niquests.exceptions.InvalidJSONError) as exc:
             niquests.post(httpbin("post"), json=data)
+        assert exc.value.request.url == httpbin("post")
+
+    def test_post_json_null(self, httpbin):
+        data = {"items": [None, "null", "NaN", 1.5]}
+        r = niquests.post(httpbin("post"), json=data)
+        assert r.json()["json"] == data
+
+    def test_post_meteorjson_dataclass(self, httpbin):
+        pytest.importorskip("meteorjson")
+        from dataclasses import dataclass
+        from enum import Enum
+
+        class Reading(Enum):
+            MISSING = None
+            INVALID = float("nan")
+
+        @dataclass
+        class Sample:
+            reading: Reading
+
+        r = niquests.post(httpbin("post"), json=Sample(Reading.MISSING))
+        assert r.json()["json"] == {"reading": None}
+        with pytest.raises(niquests.exceptions.InvalidJSONError):
+            niquests.post(httpbin("post"), json=Sample(Reading.INVALID))
 
     @pytest.mark.parametrize("encoded", [b'{"id":2}', '{"id":2}'])
     def test_session_json_encoder(self, encoded):
