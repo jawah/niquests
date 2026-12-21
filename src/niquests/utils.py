@@ -1479,6 +1479,10 @@ def is_cancelled_error_root_cause(exc: BaseException) -> bool:
     while cur and cur not in seen:
         if isinstance(cur, asyncio.CancelledError):
             return True
+        # asyncio enforces a deadline by cancelling the pending operation.
+        # Stop here so the internal cancellation cannot hide a request timeout.
+        if isinstance(cur, (TimeoutError, asyncio.TimeoutError)):
+            return False
         seen.add(cur)
         cur = cur.__cause__ or cur.__context__
     return False

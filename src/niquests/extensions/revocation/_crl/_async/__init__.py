@@ -277,9 +277,7 @@ async def verify(
                         raw_intermediary_response = await session.get(hint_ca_issuers[0])
                     except RequestException as e:
                         if is_cancelled_error_root_cause(e):
-                            return
-                    except asyncio.CancelledError:  # don't raise any error or warnings!
-                        return
+                            raise asyncio.CancelledError from e
                     else:
                         if raw_intermediary_response.status_code and 300 > raw_intermediary_response.status_code >= 200:
                             raw_intermediary_content = raw_intermediary_response.content
@@ -320,7 +318,7 @@ async def verify(
                 )
             except RequestException as e:
                 if is_cancelled_error_root_cause(e):
-                    return
+                    raise asyncio.CancelledError from e
                 # aia fetching should be counted as general ocsp failure too.
                 cache.incr_failure()
                 if strict:
@@ -332,8 +330,6 @@ async def verify(
                         ),
                         SecurityWarning,
                     )
-                return
-            except asyncio.CancelledError:  # don't raise any error or warnings!
                 return
 
             if crl_http_response.status_code and 300 > crl_http_response.status_code >= 200:

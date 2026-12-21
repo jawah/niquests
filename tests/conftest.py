@@ -246,6 +246,85 @@ def revocation_requests(requires_revocation_stack, monkeypatch):
     return requests
 
 
+# Before Python 3.10, the TLS layer doesn't expose the verified issuer.
+@pytest.fixture(params=["issuer", "responder"] if sys.version_info < (3, 10) else ["responder"])
+def pending_revocation_proxy(requires_revocation_stack, request):
+    """Hold the selected download until the client has cancelled the request."""
+    from pytest_httpbin.serve import Server
+
+    from tests.revocation import DIRECTORY
+
+    started = threading.Event()
+    release = threading.Event()
+
+    def proxy(environ, start_response):
+        if request.param == "responder" and urlsplit(environ["PATH_INFO"]).path == "/intermediate.der":
+            start_response("200 OK", [])
+            return [(DIRECTORY / "intermediate.der").read_bytes()]
+
+        environ["wsgi.input"].read(int(environ.get("CONTENT_LENGTH") or 0))
+        started.set()
+        release.wait(5)
+        start_response("502 Bad Gateway", [])
+        return [b""]
+
+    with Server(application=proxy) as server:
+        try:
+            yield started, {"http": f"http://127.0.0.1:{server.port}"}
+        finally:
+            release.set()
+
+
+@pytest.fixture(scope="module", params=["bad_gateway", "incomplete", "truncated", "bad_signature", "timeout"])
+def revocation_proxy(requires_revocation_stack, request):
+    """Serve the local issuer normally and damage only the revocation reply."""
+    from cryptography import x509
+    from cryptography.x509 import ocsp
+    from pytest_httpbin.serve import Server
+
+    from tests.revocation import DIRECTORY, OCSP_PORT
+
+    error = request.param
+
+    def proxy(environ, start_response):
+        path = urlsplit(environ["PATH_INFO"]).path
+        if path == "/intermediate.der":
+            start_response("200 OK", [])
+            return [(DIRECTORY / "intermediate.pem").read_bytes()]
+
+        body = environ["wsgi.input"].read(int(environ.get("CONTENT_LENGTH") or 0))
+        if error == "timeout":
+            # The strict responder read timeout is one second.
+            threading.Event().wait(1.5)
+        if error in ("bad_gateway", "timeout"):
+            start_response("502 Bad Gateway", [])
+            return [b"Bad Gateway"]
+
+        if path == "/intermediate.crl":
+            data = (DIRECTORY / "intermediate.crl").read_bytes()
+            signature = x509.load_der_x509_crl(data).signature
+        else:
+            conn = HTTPConnection("127.0.0.1", OCSP_PORT, timeout=2)
+            try:
+                conn.request("POST", "/", body, {"Content-Type": "application/ocsp-request"})
+                data = conn.getresponse().read()
+            finally:
+                conn.close()
+            signature = ocsp.load_der_ocsp_response(data).signature
+
+        if error == "incomplete":
+            start_response("200 OK", [("Content-Length", str(len(data)))])
+            return [data[:16]]
+
+        start_response("200 OK", [])
+        if error == "truncated":
+            return [data[:16]]
+        return [data.replace(signature, bytes([signature[0] ^ 1]) + signature[1:], 1)]
+
+    with Server(application=proxy) as server:
+        yield error, {"http": f"http://127.0.0.1:{server.port}"}
+
+
 @pytest.fixture(scope="session")
 def traefik_ca_bundle(requires_traefik_tls):
     return str(Path(__file__).resolve().parents[1] / "rootCA.pem")
