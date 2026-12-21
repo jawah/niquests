@@ -18,8 +18,8 @@ omit =
 exclude_lines =
     except ModuleNotFoundError:
     except ImportError:
-    pass
-    import
+    ^\s*pass\s*(?:#.*)?$
+    ^\s*(?:from\s+[\w.]+\s+)?import\b
     raise NotImplementedError
     .* # Platform-specific.*
     .*:.* # Python \d.*

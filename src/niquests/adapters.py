@@ -704,7 +704,7 @@ class HTTPAdapter(BaseAdapter):
             response.reason = response.raw.reason  # type: ignore[union-attr]
 
             if isinstance(req.url, bytes):
-                response.url = req.url.decode("utf-8")
+                response.url = req.url.decode("utf-8")  # Defensive: prepare_url already decodes byte URLs.
             else:
                 response.url = req.url
 
@@ -995,7 +995,7 @@ class HTTPAdapter(BaseAdapter):
                 raise ConnectionError(e, request=request)
 
             except ClosedPoolError as e:
-                raise ConnectionError(e, request=request)
+                raise ConnectionError(e, request=request)  # Defensive: The pool can close between checkout and send.
 
             except _ProxyError as e:
                 raise ProxyError(e)
@@ -1058,7 +1058,7 @@ class HTTPAdapter(BaseAdapter):
         response.reason = response.raw.reason
 
         if isinstance(req.url, bytes):
-            response.url = req.url.decode("utf-8")
+            response.url = req.url.decode("utf-8")  # Defensive: prepare_url already decodes byte URLs.
         else:
             response.url = req.url
 
@@ -1221,7 +1221,7 @@ class HTTPAdapter(BaseAdapter):
                 except (_SSLError, _HTTPError) as e:
                     if isinstance(e, _SSLError):
                         # This branch is for urllib3 versions earlier than v1.22
-                        raise SSLError(e)
+                        raise SSLError(e)  # Defensive: TLS errors normally arrive via MaxRetryError.
                     elif isinstance(e, ReadTimeoutError):
                         raise ReadTimeout(e)
                     elif isinstance(e, _InvalidHeader):
@@ -1242,7 +1242,7 @@ class HTTPAdapter(BaseAdapter):
                 response = low_resp._fp.from_promise.get_parameter("niquests_response")
 
                 if response is None:
-                    continue
+                    continue  # Defensive: A foreign promise may lack a Niquests response.
 
                 next_resp = self._future_handler(response, low_resp)
                 if next_resp is not None and max_fetch is not None:
@@ -1298,7 +1298,7 @@ class HTTPAdapter(BaseAdapter):
                 except (_SSLError, _HTTPError) as e:
                     if isinstance(e, _SSLError):
                         # This branch is for urllib3 versions earlier than v1.22
-                        raise SSLError(e)
+                        raise SSLError(e)  # Defensive: TLS errors normally arrive via MaxRetryError.
                     elif isinstance(e, ReadTimeoutError):
                         raise ReadTimeout(e)
                     elif isinstance(e, _InvalidHeader):
@@ -1328,7 +1328,7 @@ class HTTPAdapter(BaseAdapter):
         if not any(mgr.pools.beacon(ResponsePromise) for mgr in mgrs):
             return
 
-        self.gather()
+        self.gather()  # Defensive: A new promise can arrive after the last poll.
 
 
 class AsyncHTTPAdapter(AsyncBaseAdapter):
@@ -1747,7 +1747,7 @@ class AsyncHTTPAdapter(AsyncBaseAdapter):
             response.reason = response.raw.reason  # type: ignore[union-attr]
 
             if isinstance(req.url, bytes):
-                response.url = req.url.decode("utf-8")
+                response.url = req.url.decode("utf-8")  # Defensive: prepare_url already decodes byte URLs.
             else:
                 response.url = req.url
 
@@ -2051,7 +2051,7 @@ class AsyncHTTPAdapter(AsyncBaseAdapter):
                 raise ConnectionError(e, request=request)
 
             except ClosedPoolError as e:
-                raise ConnectionError(e, request=request)
+                raise ConnectionError(e, request=request)  # Defensive: The pool can close between checkout and send.
 
             except _ProxyError as e:
                 raise ProxyError(e)
@@ -2120,7 +2120,7 @@ class AsyncHTTPAdapter(AsyncBaseAdapter):
         response.reason = response.raw.reason
 
         if isinstance(req.url, bytes):
-            response.url = req.url.decode("utf-8")
+            response.url = req.url.decode("utf-8")  # Defensive: prepare_url already decodes byte URLs.
         else:
             response.url = req.url
 
@@ -2296,7 +2296,7 @@ class AsyncHTTPAdapter(AsyncBaseAdapter):
                 except (_SSLError, _HTTPError) as e:
                     if isinstance(e, _SSLError):
                         # This branch is for urllib3 versions earlier than v1.22
-                        raise SSLError(e)
+                        raise SSLError(e)  # Defensive: TLS errors normally arrive via MaxRetryError.
                     elif isinstance(e, ReadTimeoutError):
                         raise ReadTimeout(e)
                     elif isinstance(e, _InvalidHeader):
@@ -2317,7 +2317,7 @@ class AsyncHTTPAdapter(AsyncBaseAdapter):
                 response = low_resp._fp.from_promise.get_parameter("niquests_response")
 
                 if response is None:
-                    continue
+                    continue  # Defensive: A foreign promise may lack a Niquests response.
 
                 next_resp = await self._future_handler(response, low_resp)
                 if next_resp is not None and max_fetch is not None:
@@ -2373,7 +2373,7 @@ class AsyncHTTPAdapter(AsyncBaseAdapter):
                 except (_SSLError, _HTTPError) as e:
                     if isinstance(e, _SSLError):
                         # This branch is for urllib3 versions earlier than v1.22
-                        raise SSLError(e)
+                        raise SSLError(e)  # Defensive: TLS errors normally arrive via MaxRetryError.
                     elif isinstance(e, ReadTimeoutError):
                         raise ReadTimeout(e)
                     elif isinstance(e, _InvalidHeader):
@@ -2403,9 +2403,9 @@ class AsyncHTTPAdapter(AsyncBaseAdapter):
         has_pending = False
         for mgr in mgrs:
             if await mgr.pools.beacon(ResponsePromise):
-                has_pending = True
-                break
+                has_pending = True  # Defensive: A pool may gain a promise after the last poll.
+                break  # Defensive: One pending promise is enough to resume gathering.
         if not has_pending:
             return
 
-        await self.gather()
+        await self.gather()  # Defensive: A new promise can arrive after the last poll.

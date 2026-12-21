@@ -84,13 +84,13 @@ class ASGIWebSocketExtension(AsyncWebSocketExtensionFromHTTP):
                 return message["text"]
             if "bytes" in message:
                 return message["bytes"]
-            return b""
+            return b""  # Defensive: A websocket.send event should carry text or bytes.
 
         if message["type"] == "websocket.close":
             self._closed = True
             return None
 
-        return None
+        return None  # Defensive: Unexpected ASGI event after the handshake.
 
     async def send_payload(self, buf: str | bytes) -> None:
         """Send a message to the ASGI WebSocket app."""

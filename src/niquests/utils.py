@@ -771,7 +771,7 @@ def should_bypass_proxies(url: str, no_proxy: str | None) -> bool:
         # parsed.hostname can be `None` in cases such as a file URI.
         try:
             bypass = proxy_bypass(parsed.hostname)
-        except (TypeError, socket.gaierror):
+        except (TypeError, socket.gaierror):  # Defensive: The system proxy lookup can fail for a host.
             bypass = False
 
     if bypass:
@@ -1352,18 +1352,18 @@ def wrap_extension_for_http(
             except (ProtocolError, OSError) as err:
                 raise ConnectionError(err)
             except ClosedPoolError as e:
-                raise ConnectionError(e)
+                raise ConnectionError(e)  # Defensive: Open streams need no pool checkout.
             except _ProxyError as e:
-                raise ProxyError(e)
+                raise ProxyError(e)  # Defensive: The proxy is already connected.
             except (_SSLError, _HTTPError) as e:
                 if isinstance(e, _SSLError):
                     raise RequestsSSLError(e)
                 elif isinstance(e, ReadTimeoutError):
                     raise ReadTimeout(e)
-                elif isinstance(e, _InvalidHeader):
+                elif isinstance(e, _InvalidHeader):  # Defensive: No HTTP headers are parsed here.
                     raise InvalidHeader(e)
                 else:
-                    raise
+                    raise  # Defensive: Third-party extensions may raise other HTTP errors.
 
         def close(self) -> None:
             try:
@@ -1371,18 +1371,18 @@ def wrap_extension_for_http(
             except (ProtocolError, OSError) as err:
                 raise ConnectionError(err)
             except ClosedPoolError as e:
-                raise ConnectionError(e)
+                raise ConnectionError(e)  # Defensive: Open streams need no pool checkout.
             except _ProxyError as e:
-                raise ProxyError(e)
+                raise ProxyError(e)  # Defensive: The proxy is already connected.
             except (_SSLError, _HTTPError) as e:
                 if isinstance(e, _SSLError):
-                    raise RequestsSSLError(e)
+                    raise RequestsSSLError(e)  # Defensive: TLS shutdown can fail during extension close.
                 elif isinstance(e, ReadTimeoutError):
                     raise ReadTimeout(e)
-                elif isinstance(e, _InvalidHeader):
+                elif isinstance(e, _InvalidHeader):  # Defensive: No HTTP headers are parsed here.
                     raise InvalidHeader(e)
                 else:
-                    raise
+                    raise  # Defensive: Third-party extensions may raise other HTTP errors.
 
     return _WrappedExtensionFromHTTP
 
@@ -1445,18 +1445,18 @@ def async_wrap_extension_for_http(
             except (ProtocolError, OSError) as err:
                 raise ConnectionError(err)
             except ClosedPoolError as e:
-                raise ConnectionError(e)
+                raise ConnectionError(e)  # Defensive: Open streams need no pool checkout.
             except _ProxyError as e:
-                raise ProxyError(e)
+                raise ProxyError(e)  # Defensive: The proxy is already connected.
             except (_SSLError, _HTTPError) as e:
                 if isinstance(e, _SSLError):
                     raise RequestsSSLError(e)
                 elif isinstance(e, ReadTimeoutError):
                     raise ReadTimeout(e)
-                elif isinstance(e, _InvalidHeader):
+                elif isinstance(e, _InvalidHeader):  # Defensive: No HTTP headers are parsed here.
                     raise InvalidHeader(e)
                 else:
-                    raise
+                    raise  # Defensive: Third-party extensions may raise other HTTP errors.
 
         async def close(self) -> None:
             try:
@@ -1464,18 +1464,18 @@ def async_wrap_extension_for_http(
             except (ProtocolError, OSError) as err:
                 raise ConnectionError(err)
             except ClosedPoolError as e:
-                raise ConnectionError(e)
+                raise ConnectionError(e)  # Defensive: Open streams need no pool checkout.
             except _ProxyError as e:
-                raise ProxyError(e)
+                raise ProxyError(e)  # Defensive: The proxy is already connected.
             except (_SSLError, _HTTPError) as e:
                 if isinstance(e, _SSLError):
-                    raise RequestsSSLError(e)
+                    raise RequestsSSLError(e)  # Defensive: TLS shutdown can fail during extension close.
                 elif isinstance(e, ReadTimeoutError):
                     raise ReadTimeout(e)
-                elif isinstance(e, _InvalidHeader):
+                elif isinstance(e, _InvalidHeader):  # Defensive: No HTTP headers are parsed here.
                     raise InvalidHeader(e)
                 else:
-                    raise
+                    raise  # Defensive: Third-party extensions may raise other HTTP errors.
 
     return _AsyncWrappedExtensionFromHTTP
 

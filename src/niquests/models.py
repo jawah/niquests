@@ -899,9 +899,9 @@ class PreparedRequest:
         or 4-tuples (filename, fileobj, contentype, custom_headers).
         """
         if not files:
-            raise ValueError("Files must be provided.")
+            raise ValueError("Files must be provided.")  # Defensive: prepare_body only calls this with nonempty files.
         elif isinstance(data, str):
-            raise ValueError("Data must not be a string.")
+            raise ValueError("Data must not be a string.")  # Defensive: prepare_body rejects string data with files.
 
         new_fields: list[tuple[str, bytes] | RequestField] = []
         fields: list[tuple[str | bytes, str | bytes]] = to_key_val_list(data or {})
@@ -1965,7 +1965,7 @@ class AsyncResponse(Response):
                     if isinstance(self.raw, BaseAsyncHTTPResponse) or iscoroutinefunction(self.raw.read):
                         self._content = await self.raw.read(decode_content=True)  # type: ignore[arg-type]
                     else:
-                        raise OSError
+                        raise OSError  # Defensive: Async adapters supply an awaitable reader.
                 except ProtocolError as e:
                     raise ChunkedEncodingError(e)
                 except DecodeError as e:
