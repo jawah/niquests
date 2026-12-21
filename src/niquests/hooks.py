@@ -126,15 +126,8 @@ class _BaseLifeCycleHook(
         if not isinstance(other, _BaseLifeCycleHook):
             raise TypeError
 
-        tmp_store = {}
         combined_hooks: _BaseLifeCycleHook[_HV] = _BaseLifeCycleHook()
-
-        for h, fns in self._store.items():
-            tmp_store[h] = fns
-            tmp_store[h] += other._store[h]
-
-        combined_hooks._store = tmp_store
-
+        combined_hooks._store = {event: fns + other._store[event] for event, fns in self._store.items()}
         return combined_hooks
 
     def __iter__(self):
