@@ -78,6 +78,27 @@ class _StopSend(Exception):
 class TestRequests:
     digest_auth_algo = ("MD5", "SHA-256", "SHA-512")
 
+    def test_deprecated_imports(self):
+        with pytest.warns(DeprecationWarning, match="niquests._async is deprecated"):
+            from niquests import _async
+        with pytest.warns(DeprecationWarning, match="niquests._typing is deprecated"):
+            from niquests import _typing
+
+        assert _async.AsyncSession is niquests.AsyncSession
+        assert _typing.TimeoutType is niquests.typing.TimeoutType
+
+    def test_default_ca_bundle(self):
+        from niquests import _constant
+
+        bundle = _constant.DEFAULT_CA_BUNDLE
+        assert "-----BEGIN CERTIFICATE-----" in bundle
+        assert _constant.DEFAULT_CA_BUNDLE is bundle
+
+    @pytest.mark.parametrize("session", (Session, niquests.AsyncSession))
+    def test_disable_both_ip_versions(self, session):
+        with pytest.raises(RuntimeError, match="Cannot disable both IPv4 and IPv6"):
+            session(disable_ipv4=True, disable_ipv6=True)
+
     @pytest.fixture(params=("get", "head", "options", "post", "put", "patch", "delete", "query"))
     def entry_point(self, request):
         method = request.param
@@ -167,6 +188,18 @@ class TestRequests:
     def test_invalid_url(self, exception, url):
         with pytest.raises(exception):
             niquests.get(url)
+
+    @pytest.mark.asyncio
+    async def test_gather_without_multiplexing(self, httpbin):
+        with Session() as s:
+            response = s.request("get", httpbin("anything"))
+            assert s.gather(response) is None
+            assert response.json()["method"] == "GET"
+
+        async with niquests.AsyncSession() as s:
+            response = await s.request("get", httpbin("anything"))
+            assert await s.gather(response) is None
+            assert response.json()["method"] == "GET"
 
     def test_basic_building(self):
         req = niquests.Request()
@@ -292,6 +325,20 @@ class TestRequests:
         r = s.send(r.prepare())
 
         assert r.status_code == 200
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("client", ["sync", "async"])
+    async def test_redirect_with_empty_location(self, client):
+        server = Server.text_response_server("HTTP/1.1 302 Found\r\nLocation: \r\nContent-Length: 0\r\n\r\n")
+        with server as (host, port):
+            url = f"http://{host}:{port}/"
+            if client == "sync":
+                response = niquests.get(url, allow_redirects=False)
+            else:
+                response = await niquests.aget(url, allow_redirects=False)
+        assert response.status_code == 302
+        assert response.headers["Location"] == ""
+        assert response.next is None
 
     def test_HTTP_302_ALLOW_REDIRECT_GET(self, httpbin):
         r = niquests.get(httpbin("redirect", "1"))
@@ -933,6 +980,17 @@ class TestRequests:
         with pytest.raises(InvalidProxyURL):
             niquests.get(httpbin(), proxies={"http": "http:///example.com:8080"})
 
+    @pytest.mark.asyncio
+    async def test_async_proxy_error_on_bad_url(self, httpbin):
+        async with niquests.AsyncSession(timeout=5) as session:
+            session.trust_env = False
+            with pytest.raises(InvalidProxyURL):
+                await session.get(httpbin(), proxies={"http": "http://:8080"})
+            with pytest.raises(ProxyError) as exc:
+                await session.get(httpbin(), proxies={"http": "127.0.0.1:8080"})
+            assert isinstance(exc.value.__cause__, MissingSchema)
+            assert (await session.get(httpbin("get"))).status_code == 200
+
     def test_respect_proxy_env_on_send_self_prepared_request(self, httpbin):
         with override_environ(http_proxy=INVALID_PROXY):
             with pytest.raises(ProxyError):
@@ -1282,6 +1340,12 @@ class TestRequests:
         url = httpbin("post")
         found_json = niquests.post(url, data=data).json().get("form")
         assert found_json == {"some": "data"}
+
+        with Session() as s:
+            s.params = CustomMapping({"keep": "yes", "remove": "yes"})
+            response = s.post(url, params={"remove": None, "add": "yes"})
+            assert response.json()["args"] == {"keep": "yes", "add": "yes"}
+            assert s.params == {"keep": "yes", "remove": "yes"}
 
     def test_conflicting_post_params(self, httpbin):
         url = httpbin("post")
@@ -1661,6 +1725,20 @@ class TestRequests:
         r = niquests.Request("GET", httpbin(), hooks={"response": hook})
         prep = s.prepare_request(r)
         s.send(prep)
+
+    @pytest.mark.parametrize("missing", ["request", "session"])
+    def test_merge_hooks_with_none(self, httpbin, missing):
+        calls = []
+        with Session() as s:
+            request = niquests.Request("GET", httpbin("get"))
+            if missing == "request":
+                request.hooks = None
+                s.hooks["response"].append(calls.append)
+            else:
+                s.hooks = None
+                request.hooks["response"].append(calls.append)
+            response = s.send(s.prepare_request(request))
+            assert calls == [response]
 
     def test_session_hooks_are_used_with_no_request_hooks(self, httpbin):
         def hook(*args, **kwargs):
@@ -2269,6 +2347,15 @@ class TestRequests:
             r = await restored.post(httpbin("post"), json={"value": 42})
             assert r.json()["json"] == {"value": 42}
 
+    @pytest.mark.asyncio
+    async def test_deprecated_max_in_flight_multiplexed(self):
+        with pytest.warns(DeprecationWarning, match="max_in_flight_multiplexed is deprecated"):
+            adapter = HTTPAdapter(max_in_flight_multiplexed=1)
+        adapter.close()
+        with pytest.warns(DeprecationWarning, match="max_in_flight_multiplexed is deprecated"):
+            async_adapter = AsyncHTTPAdapter(max_in_flight_multiplexed=1)
+        await async_adapter.close()
+
     def test_adapter_pickling(self, httpbin):
         retry = urllib3.util.Retry(total=1, status_forcelist=[503])
         with niquests.Session(retries=retry, disable_http2=True, disable_http3=True) as s:
@@ -2345,6 +2432,19 @@ class TestRequests:
         s2.mount("https://", HTTPAdapter())
         assert "http://" in s2.adapters
         assert "https://" in s2.adapters
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("scheme, prefix", [("ws", "http://"), ("wss", "https://")])
+    async def test_websocket_without_http_adapter(self, scheme, prefix):
+        url = f"{scheme}://example.test/"
+        with Session() as s:
+            s.adapters.pop(prefix).close()
+            with pytest.raises(InvalidSchema, match=r"pip install niquests\[ws\]"):
+                s.get(url)
+        async with niquests.AsyncSession() as s:
+            await s.adapters.pop(prefix).close()
+            with pytest.raises(InvalidSchema, match=r"pip install niquests\[ws\]"):
+                await s.get(url)
 
     def test_session_get_adapter_prefix_matching(self):
         prefix = "https://example.com"

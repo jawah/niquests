@@ -1232,6 +1232,67 @@ async def test_async_tls_configuration(tls_server, tls_config, tls_backend_warni
         assert "GCM" in r.headers["X-Cipher"]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("client", ["sync", "async"])
+async def test_https_proxy_configuration(client, unused_tcp_port_factory):
+    import ssl
+
+    import trustme
+
+    ca = trustme.CA()
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ca.issue_cert("example.test").configure_cert(context)
+    context.set_alpn_protocols(["h2", "http/1.1"])
+
+    def handle(sock):
+        sock.settimeout(5)
+        peer = sock.getpeername()
+        with sock.makefile("rb") as tunnel:
+            connect = tunnel.readline()
+            parse_headers(tunnel)
+        sock.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+
+        # Act as the HTTPS origin inside the tunnel.
+        with context.wrap_socket(sock, server_side=True) as conn:
+            with conn.makefile("rb") as stream:
+                request = stream.readline()
+                parse_headers(stream)
+            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+            return connect, peer, conn.version(), conn.selected_alpn_protocol(), request
+
+    proxy = Server(handle, host="127.0.0.1")
+    with proxy as (host, port):
+        proxy_url = f"http://{host}:{port}"
+        source = (host, unused_tcp_port_factory())
+        kwargs = dict(
+            proxies={"https": proxy_url},
+            source_address=source,
+            disable_http2=True,
+            tls_configuration=niquests.TLSConfiguration(max_version=ssl.TLSVersion.TLSv1_2),
+            verify=ca.cert_pem.bytes(),
+            timeout=5,
+        )
+        url = "https://example.test/resource"
+        if client == "sync":
+            with niquests.Session(**kwargs) as session:
+                session.trust_env = False
+                response = session.get(url)
+                assert proxy_url in repr(response.connection)
+        else:
+            async with niquests.AsyncSession(**kwargs) as session:
+                session.trust_env = False
+                response = await session.get(url)
+                assert proxy_url in repr(response.connection)
+
+    assert response.content == b"ok"
+    connect, peer, version, protocol, request = proxy.handler_results[0]
+    assert connect.startswith(b"CONNECT example.test:443 ")
+    assert peer == source
+    assert version == "TLSv1.2"
+    assert protocol == "http/1.1"
+    assert request == b"GET /resource HTTP/1.1\r\n"
+
+
 @pytest.fixture(params=["ca", "pin"])
 def initial_trust(tls_server, request):
     if request.param == "pin":

@@ -21,6 +21,20 @@ from .testserver.server import Server
 
 
 @pytest.mark.asyncio
+async def test_async_session_requires_async_context():
+    async with AsyncSession() as session:
+        with pytest.raises(SyntaxError, match="async with"), session:
+            pytest.fail("A synchronous context should not be entered")
+
+
+@pytest.mark.asyncio
+async def test_async_non_prepared_request_error():
+    async with AsyncSession() as session:
+        with pytest.raises(ValueError, match="You can only send PreparedRequests"):
+            await session.send(Request("GET", "/"))
+
+
+@pytest.mark.asyncio
 async def test_async_empty_response():
     async with AsyncResponse() as r:
         assert await r.content is None
