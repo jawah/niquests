@@ -205,7 +205,7 @@ jobs:
         run: |
           python -m coverage combine
           python -m coverage html --skip-covered --skip-empty --ignore-errors
-          python -m coverage report --ignore-errors --show-missing --fail-under=70
+          python -m coverage report --ignore-errors --show-missing --fail-under=100
 
       - name: "Upload report"
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
