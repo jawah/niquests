@@ -995,11 +995,20 @@ def urldefragauth(url: str) -> str:
     return urlunparse((scheme, netloc, path, params, query, ""))
 
 
+def _get_body_seek(body: typing.Any) -> typing.Callable[..., typing.Any] | None:
+    # On Windows, seek() on a pipe can succeed without rewinding the stream.
+    if sys.platform == "win32" and hasattr(body, "fileno"):
+        with contextlib.suppress(AttributeError, OSError, TypeError, ValueError):
+            if stat.S_ISFIFO(os.fstat(body.fileno()).st_mode):
+                return None
+    return getattr(body, "seek", None)
+
+
 def rewind_body(prepared_request: PreparedRequest) -> None:
     """Move file pointer back to its recorded starting position
     so it can be read again on redirect.
     """
-    body_seek = getattr(prepared_request.body, "seek", None)
+    body_seek = _get_body_seek(prepared_request.body)
     if body_seek is not None and isinstance(prepared_request._body_position, int):
         try:
             body_seek(prepared_request._body_position)
@@ -1011,7 +1020,7 @@ def rewind_body(prepared_request: PreparedRequest) -> None:
 
 async def arewind_body(prepared_request: PreparedRequest) -> None:
     """Async counterpart of rewind_body."""
-    body_seek = getattr(prepared_request.body, "seek", None)
+    body_seek = _get_body_seek(prepared_request.body)
     if body_seek is not None and isinstance(prepared_request._body_position, int):
         try:
             await body_seek(prepared_request._body_position)
