@@ -66,10 +66,14 @@ def urllib3_ensure_type(o: T) -> T:
             assert urllib3_future is not None
 
             if isinstance(o, urllib3.Timeout):
+                # Copy the configured values as Timeout.clone() does. The runtime
+                # read timeout can depend on a connection timer that hasn't started.
+                default = urllib3.Timeout.DEFAULT_TIMEOUT
+                future_default = urllib3_future.Timeout.DEFAULT_TIMEOUT
                 return urllib3_future.Timeout(  # type: ignore[return-value]
-                    o.total,  # type: ignore[arg-type]
-                    o.connect_timeout,  # type: ignore[arg-type]
-                    o.read_timeout,  # type: ignore[arg-type]
+                    future_default if o.total is default else o.total,  # type: ignore[arg-type]
+                    future_default if o._connect is default else o._connect,  # type: ignore[arg-type]
+                    future_default if o._read is default else o._read,  # type: ignore[arg-type]
                 )
             if isinstance(o, urllib3.Retry):
                 return urllib3_future.Retry(  # type: ignore[return-value]

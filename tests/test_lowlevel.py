@@ -1364,6 +1364,34 @@ async def test_async_tls_client_certificate_is_per_request(tls_server):
         assert "X-Client-Cert" not in (await session.get(tls_server.url)).headers
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("client", ["sync", "async"])
+@pytest.mark.parametrize(
+    "timeouts",
+    [{"connect": 3, "read": 5}, {"total": 5}, {"read": 5}, {}, {"connect": None, "read": None}],
+    ids=["explicit", "total", "read", "defaults", "none"],
+)
+async def test_urllib3_retry_and_timeout(httpbin, client, timeouts):
+    # Use upstream types when both packages are installed.
+    try:
+        from urllib3 import Retry, Timeout
+    except ImportError:
+        from urllib3_future import Retry, Timeout
+
+    retries = Retry(total=1, status_forcelist=[503], raise_on_status=False)
+    timeout = Timeout(**timeouts)
+    url = httpbin("status/503")
+    if client == "sync":
+        with niquests.Session(retries=retries) as s:
+            r = s.get(url, timeout=timeout)
+    else:
+        async with niquests.AsyncSession(retries=retries) as s:
+            r = await s.get(url, timeout=timeout)
+
+    assert r.status_code == 503
+    assert [attempt.status for attempt in r.raw.retries.history] == [503]
+
+
 @pytest.mark.parametrize("adapter", (niquests.adapters.HTTPAdapter, niquests.adapters.AsyncHTTPAdapter))
 def test_negative_retries(adapter):
     with pytest.raises(ValueError, match="retries count"):
