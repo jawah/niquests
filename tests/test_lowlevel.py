@@ -377,12 +377,14 @@ def test_conflicting_content_lengths():
         close_server.set()
 
 
-@pytest.fixture(params=("SHA", "MD5-sess"))
+@pytest.fixture(params=("SHA", "MD5-sess", "SHA-256", "SHA-256-sess"))
 def digest_upload(request):
     algorithm = request.param
     challenge = f'Digest realm="test", nonce="abc", algorithm={algorithm}'
     if algorithm == "MD5-sess":
-        challenge += ', qop="auth,auth-int"'
+        challenge += ', qop="auth-int, auth"'
+    elif algorithm.startswith("SHA-256"):
+        challenge += ', qop="unknown, auth-int"'
 
     def handler(sock):
         sock.settimeout(5)
@@ -418,7 +420,7 @@ def assert_digest_upload(response, server, algorithm):
         assert "qop" not in fields
         # Without qop the response is fixed for this nonce, method and URI.
         assert fields["response"] == "8408f77bdb83ee2d467df5d585d6ef51a3998ae3"
-    else:
+    elif algorithm == "MD5-sess":
         assert fields["qop"] == "auth"
         assert fields["nc"] == "00000001"
         cnonce = fields["cnonce"]
@@ -427,6 +429,16 @@ def assert_digest_upload(response, server, algorithm):
         ha2 = hashlib.md5(b"PUT:/upload?part=2").hexdigest()
         expected = hashlib.md5(f"{ha1}:abc:00000001:{cnonce}:auth:{ha2}".encode()).hexdigest()
         assert fields["response"] == expected
+    else:
+        assert fields["qop"] == "auth-int"
+        assert fields["nc"] == "00000001"
+        ha1 = hashlib.sha256(b"user:test:pass").hexdigest()
+        if algorithm == "SHA-256-sess":
+            ha1 = hashlib.sha256(f"{ha1}:abc:{fields['cnonce']}".encode()).hexdigest()
+        entity = hashlib.sha256(retry_body).hexdigest()
+        ha2 = hashlib.sha256(f"PUT:/upload?part=2:{entity}".encode()).hexdigest()
+        expected = f"{ha1}:abc:00000001:{fields['cnonce']}:auth-int:{ha2}"
+        assert fields["response"] == hashlib.sha256(expected.encode()).hexdigest()
 
 
 def test_digest_auth_rewinds_upload(digest_upload):
@@ -462,9 +474,9 @@ async def test_async_digest_auth_rewinds_async_file(digest_upload):
     params=[
         "404 Not Found",
         '401 Unauthorized\r\nWWW-Authenticate: Basic realm="test"',
-        '401 Unauthorized\r\nWWW-Authenticate: Digest realm="test", nonce="abc", qop="auth-int"',
+        '401 Unauthorized\r\nWWW-Authenticate: Digest realm="test", nonce="abc", qop="unknown"',
     ],
-    ids=["not-found", "basic", "auth-int"],
+    ids=["not-found", "basic", "unknown"],
 )
 def digest_no_retry(request):
     response = f"HTTP/1.1 {request.param}\r\nContent-Length: 6\r\nConnection: close\r\n\r\ndenied"
@@ -498,8 +510,11 @@ async def test_async_digest_auth_leaves_upload_at_end_without_retry(digest_no_re
 def test_digest_auth_discards_unsupported_challenge(httpbin):
     with niquests.Session(auth=niquests.auth.HTTPDigestAuth("user", "pass")) as s:
         assert s.get(httpbin("digest-auth", "auth", "user", "pass")).status_code == 200
-        # Reject the cached credentials and offer only auth-int.
-        r = s.get(httpbin("digest-auth", "auth-int", "user", "changed"))
+        # Reject the cached credentials and offer an unknown qop.
+        challenge = 'WWW-Authenticate: Digest realm="test", nonce="abc", qop="unknown"'
+        response = f"HTTP/1.1 401 Unauthorized\r\n{challenge}\r\nContent-Length: 0\r\n\r\n"
+        with Server.text_response_server(response, request_timeout=0.1) as (host, port):
+            r = s.get(f"http://{host}:{port}/")
         assert r.status_code == 401
         assert not r.history
         assert "Authorization" not in s.get(httpbin("headers")).json()["headers"]
@@ -513,6 +528,31 @@ def test_digest_auth_unknown_algorithm():
     with Server.text_response_server(response, request_timeout=0.1) as (host, port):
         with pytest.raises(ValueError, match="UNKNOWN.*not supported"):
             niquests.get(f"http://{host}:{port}/", auth=niquests.auth.HTTPDigestAuth("user", "pass"))
+
+
+@pytest.mark.parametrize("algorithm", ["MD5", "MD5-sess", "SHA-512-256"])
+def test_digest_auth_hash_availability(algorithm):
+    response = (
+        "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n"
+        f'WWW-Authenticate: Digest realm="test", nonce="abc", algorithm={algorithm}, qop="auth-int"\r\n\r\n'
+    )
+    try:
+        if algorithm == "SHA-512-256":
+            hashlib.new("sha512_256")
+        else:
+            hashlib.md5()
+    except (AttributeError, ValueError):
+        requests = 1
+        expected = pytest.raises(ValueError, match=f"{algorithm.upper()}.*unavailable")
+    else:
+        requests = 2
+        expected = nullcontext()
+
+    with Server.text_response_server(response, requests_to_handle=requests, request_timeout=0.1) as (host, port):
+        with expected:
+            r = niquests.get(f"http://{host}:{port}/", auth=niquests.auth.HTTPDigestAuth("user", "pass"))
+            assert len(r.history) == 1
+            assert "qop=auth-int" in r.request.headers["Authorization"]
 
 
 @pytest.mark.xfail(

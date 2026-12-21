@@ -133,18 +133,41 @@ async def test_async_digest_auth_ignores_basic_challenge(httpbin):
 
 
 @pytest.mark.asyncio
-async def test_async_digest_auth_reuses_nonce(httpbin):
+@pytest.mark.parametrize("qop", ["auth", "auth-int"])
+async def test_async_digest_auth_reuses_nonce(httpbin, qop):
     async with AsyncSession(auth=AsyncHTTPDigestAuth("user", "pass")) as s:
-        url = httpbin("digest-auth", "auth", "user", "pass", "SHA-256")
+        url = httpbin("digest-auth", qop, "user", "pass", "SHA-256")
         r = await s.get(url)
         assert r.status_code == 200
         assert [response.status_code for response in r.history] == [401]
         assert "nc=00000001" in r.request.headers["Authorization"]
 
-        r = await s.get(url)
+        r = await s.get(url, data=bytearray(b"new body"))
         assert r.status_code == 200
         assert not r.history
         assert "nc=00000002" in r.request.headers["Authorization"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("client", ["sync", "async"])
+async def test_digest_auth_int_does_not_replay_gzip_pipe(httpbin, client):
+    url = httpbin("digest-auth", "auth-int", "user", "pass")
+    reader, writer = os.pipe()
+    with os.fdopen(writer, "wb") as out:
+        out.write(gzip.compress(b"payload"))
+    with os.fdopen(reader, "rb") as raw, gzip.GzipFile(fileobj=raw) as pipe:
+        headers = {"Content-Length": "7"}
+        if client == "sync":
+            with niquests.Session(auth=niquests.auth.HTTPDigestAuth("user", "pass")) as s:
+                assert s.get(url).status_code == 200
+                r = s.get(url, headers=headers, data=pipe)
+        else:
+            async with AsyncSession(auth=AsyncHTTPDigestAuth("user", "pass")) as s:
+                assert (await s.get(url)).status_code == 200
+                r = await s.get(url, headers=headers, data=aiofiles.threadpool.wrap(pipe))
+        assert r.status_code == 401
+        assert not r.history
+        assert "Authorization" not in r.request.headers
 
 
 @pytest.mark.asyncio

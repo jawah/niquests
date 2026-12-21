@@ -1275,13 +1275,32 @@ class TestRequests:
             r = s.get(url)
             assert r.status_code == 401
 
-    def test_DIGESTAUTH_QUOTES_QOP_VALUE(self, httpbin):
+    @pytest.mark.parametrize("algorithm", digest_auth_algo)
+    def test_DIGESTAUTH_AUTH_INT(self, httpbin, algorithm):
+        # Existing subclasses override this method with two arguments.
+        class CustomDigestAuth(HTTPDigestAuth):
+            def build_digest_header(self, method, url):
+                return super().build_digest_header(method, url)
+
+        url = httpbin("digest-auth", "auth-int", "user", "pass", algorithm, "never")
+        bodies = [None, b"\x00body\xff", "café"]
+        if hasattr(memoryview, "__iter__"):  # Required for request body preparation.
+            bodies.append(memoryview(b"a-b-c")[::2])
+        with niquests.Session(auth=CustomDigestAuth("user", "pass")) as s:
+            for count, data in enumerate(bodies, start=1):
+                r = s.get(url, data=data)
+                assert r.status_code == 200
+                assert [hop.status_code for hop in r.history] == ([401] if count == 1 else [])
+                assert f"qop=auth-int, nc={count:08x}," in r.request.headers["Authorization"]
+
+    def test_DIGESTAUTH_UNQUOTED_TOKENS(self, httpbin):
         for authtype in self.digest_auth_algo:
             auth = HTTPDigestAuth("user", "pass")
             url = httpbin("digest-auth", "auth", "user", "pass", authtype)
 
             r = niquests.get(url, auth=auth)
-            assert '"auth"' in r.request.headers["Authorization"]
+            assert "qop=auth," in r.request.headers["Authorization"]
+            assert f"algorithm={authtype}," in r.request.headers["Authorization"]
 
     def test_POSTBIN_GET_POST_FILES(self, httpbin):
         url = httpbin("post")

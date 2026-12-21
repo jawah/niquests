@@ -9,23 +9,34 @@ from __future__ import annotations
 
 import contextvars
 import hashlib
+import io
 import os
 import re
-import time
 import typing
 from base64 import b64encode
 from dataclasses import dataclass, field
-from urllib.parse import urlparse
+from urllib.parse import urlsplit
 
 from ._compat import iscoroutinefunction
 from .cookies import extract_cookies_to_jar
-from .utils import parse_dict_header
+from .utils import _get_body_seek, parse_dict_header
 
 if typing.TYPE_CHECKING:
     from .models import PreparedRequest
 
 CONTENT_TYPE_FORM_URLENCODED: str = "application/x-www-form-urlencoded"
 CONTENT_TYPE_MULTI_PART: str = "multipart/form-data"
+
+_DIGEST_HASHES = {
+    "MD5": "md5",
+    "MD5-SESS": "md5",
+    "SHA": "sha1",
+    "SHA-256": "sha256",
+    "SHA-256-SESS": "sha256",
+    "SHA-512": "sha512",
+    "SHA-512-256": "sha512_256",
+    "SHA-512-256-SESS": "sha512_256",
+}
 
 
 def _basic_auth_str(username: str | bytes, password: str | bytes) -> str:
@@ -120,6 +131,37 @@ class DigestAuthState:
     chal: typing.Mapping[str, str | None] = field(default_factory=dict)
     pos: int | None = None
     num_401_calls: int | None = None
+    entity_hash: str | None = None
+
+    def set_challenge(self, header: str) -> None:
+        fields = parse_dict_header(re.sub(r"digest ", "", header, count=1, flags=re.IGNORECASE))
+        challenge = {name.strip().lower(): value for name, value in fields.items()}
+        if "qop" in challenge:
+            options = {token.strip().lower() for token in (challenge["qop"] or "").split(",")}
+            # Keep preferring auth. An unsupported list is distinct from a missing qop.
+            challenge["qop"] = next((qop for qop in ("auth", "auth-int") if qop in options), "")
+        self.chal = challenge
+
+    def new_hash(self, data: bytes = b""):
+        algorithm = (self.chal.get("algorithm") or "MD5").upper()
+        try:
+            name = _DIGEST_HASHES[algorithm]
+            # hashlib.new() can fall back to a built-in even when OpenSSL blocks MD5.
+            if name == "sha512_256":
+                return hashlib.new(name, data)
+            return getattr(hashlib, name)(data)
+        except (KeyError, AttributeError, ValueError) as exc:
+            self.last_nonce = ""
+            reason = "not supported" if isinstance(exc, KeyError) else "unavailable on this system"
+            raise ValueError(f"'{algorithm}' hashing algorithm is {reason}") from exc
+
+    def body_seek(self, body):
+        # A gzip reader can report a position even when it wraps a pipe.
+        stream = getattr(body, "_file", body)
+        raw = getattr(stream, "fileobj", stream)
+        if self.pos is None or not hasattr(body, "read") or (isinstance(raw, io.IOBase) and not raw.seekable()):
+            return None
+        return _get_body_seek(body)
 
 
 class HTTPDigestAuth(AuthBase):
@@ -138,6 +180,59 @@ class HTTPDigestAuth(AuthBase):
         if state is None or not state.init:
             self._thread_local.set(DigestAuthState(init=True))
 
+    def _authorization(self, request, state: DigestAuthState) -> str | None:
+        if state.chal.get("qop") != "auth-int":
+            return self.build_digest_header(request.method, request.url)
+
+        body = request.body
+        digest = state.new_hash()
+        if isinstance(body, memoryview):
+            digest.update(body if body.c_contiguous else body.tobytes())
+        elif isinstance(body, (str, bytes, bytearray)):
+            digest.update(body.encode("utf-8") if isinstance(body, str) else body)
+        elif body is not None:
+            # A one-shot upload cannot be authenticated without consuming it.
+            seek = state.body_seek(body)
+            if seek is None:
+                return None
+            seek(state.pos)
+            try:
+                while True:
+                    chunk = body.read(65536)
+                    if not chunk:
+                        break
+                    digest.update(chunk.encode("utf-8") if isinstance(chunk, str) else chunk)
+            finally:
+                seek(state.pos)
+        return self._build_auth_int(request, state, digest.hexdigest())
+
+    async def _async_authorization(self, request, state: DigestAuthState) -> str | None:
+        body = request.body
+        if state.chal.get("qop") != "auth-int" or not iscoroutinefunction(getattr(body, "read", None)):
+            return self._authorization(request, state)
+        seek = state.body_seek(body)
+        if seek is None:
+            return None
+        digest = state.new_hash()
+        await seek(state.pos)
+        try:
+            while True:
+                chunk = await body.read(65536)
+                if not chunk:
+                    break
+                digest.update(chunk.encode("utf-8") if isinstance(chunk, str) else chunk)
+        finally:
+            await seek(state.pos)
+        return self._build_auth_int(request, state, digest.hexdigest())
+
+    def _build_auth_int(self, request, state: DigestAuthState, entity_hash: str) -> str | None:
+        # Keep the two-argument build_digest_header override compatible.
+        state.entity_hash = entity_hash
+        try:
+            return self.build_digest_header(request.method, request.url)
+        finally:
+            state.entity_hash = None
+
     def build_digest_header(self, method: str, url: str) -> str | None:
         state = self._thread_local.get(None)
 
@@ -145,60 +240,27 @@ class HTTPDigestAuth(AuthBase):
 
         realm = state.chal["realm"]
         nonce = state.chal["nonce"]
+        assert nonce is not None
         qop = state.chal.get("qop")
         algorithm = state.chal.get("algorithm")
         opaque = state.chal.get("opaque")
 
-        if algorithm is None:
-            _algorithm = "MD5"
-        else:
-            _algorithm = algorithm.upper()
-        # lambdas assume digest modules are imported at the top level
-        if _algorithm == "MD5" or _algorithm == "MD5-SESS":
+        if qop == "":
+            return None
 
-            def md5_utf8(x: str | bytes) -> str:
-                if isinstance(x, str):
-                    x = x.encode("utf-8")
-                return hashlib.md5(x).hexdigest()
+        def hash_utf8(value: str) -> str:
+            return state.new_hash(value.encode("utf-8")).hexdigest()
 
-            hash_utf8 = md5_utf8
-        elif _algorithm == "SHA":
-
-            def sha_utf8(x: str | bytes) -> str:
-                if isinstance(x, str):
-                    x = x.encode("utf-8")
-                return hashlib.sha1(x).hexdigest()
-
-            hash_utf8 = sha_utf8
-        elif _algorithm == "SHA-256":
-
-            def sha256_utf8(x: str | bytes) -> str:
-                if isinstance(x, str):
-                    x = x.encode("utf-8")
-                return hashlib.sha256(x).hexdigest()
-
-            hash_utf8 = sha256_utf8
-        elif _algorithm == "SHA-512":
-
-            def sha512_utf8(x: str | bytes) -> str:
-                if isinstance(x, str):
-                    x = x.encode("utf-8")
-                return hashlib.sha512(x).hexdigest()
-
-            hash_utf8 = sha512_utf8
-        else:
-            raise ValueError(f"'{_algorithm}' hashing algorithm is not supported")
-
-        KD = lambda s, d: hash_utf8(f"{s}:{d}")  # noqa:E731
-
-        p_parsed = urlparse(url)
-        #: path is request-uri defined in RFC 2616 which should not be empty
+        p_parsed = urlsplit(url)
         path = p_parsed.path or "/"
         if p_parsed.query:
             path += f"?{p_parsed.query}"
 
         A1 = f"{self.username}:{realm}:{self.password}"
         A2 = f"{method}:{path}"
+        if qop == "auth-int":
+            # RFC 7616 section 3.4.3 includes the hash even for an empty entity.
+            A2 += ":" + (state.entity_hash or hash_utf8(""))
 
         HA1 = hash_utf8(A1)
         HA2 = hash_utf8(A2)
@@ -208,38 +270,24 @@ class HTTPDigestAuth(AuthBase):
         else:
             state.nonce_count = 1
         ncvalue = f"{state.nonce_count:08x}"
-        s = str(state.nonce_count).encode("utf-8")
-
-        assert nonce is not None
-
-        s += nonce.encode("utf-8")
-        s += time.ctime().encode("utf-8")
-        s += os.urandom(8)
-
-        cnonce = hashlib.sha1(s).hexdigest()[:16]
-        if _algorithm == "MD5-SESS":
+        cnonce = os.urandom(8).hex()
+        if algorithm and algorithm.upper().endswith("-SESS"):
             HA1 = hash_utf8(f"{HA1}:{nonce}:{cnonce}")
 
-        if not qop:
-            respdig = KD(HA1, f"{nonce}:{HA2}")
-        elif qop == "auth" or "auth" in qop.split(","):
-            noncebit = f"{nonce}:{ncvalue}:{cnonce}:auth:{HA2}"
-            respdig = KD(HA1, noncebit)
+        if qop:
+            respdig = hash_utf8(f"{HA1}:{nonce}:{ncvalue}:{cnonce}:{qop}:{HA2}")
         else:
-            # Do not reuse a previous nonce with an unsupported challenge.
-            state.last_nonce = ""
-            return None
+            respdig = hash_utf8(f"{HA1}:{nonce}:{HA2}")
 
         state.last_nonce = nonce
 
-        # XXX should the partial digests be encoded too?
         base = f'username="{self.username}", realm="{realm}", nonce="{nonce}", uri="{path}", response="{respdig}"'
         if opaque:
             base += f', opaque="{opaque}"'
         if algorithm:
-            base += f', algorithm="{algorithm}"'
+            base += f", algorithm={algorithm}"
         if qop:
-            base += f', qop="auth", nc={ncvalue}, cnonce="{cnonce}"'
+            base += f', qop={qop}, nc={ncvalue}, cnonce="{cnonce}"'
 
         return f"Digest {base}"
 
@@ -271,14 +319,14 @@ class HTTPDigestAuth(AuthBase):
         s_auth = r.headers.get("www-authenticate", "")
 
         if "digest" in s_auth.lower() and state.num_401_calls < 2:  # type: ignore[operator]
-            pat = re.compile(r"digest ", flags=re.IGNORECASE)
-            state.chal = parse_dict_header(pat.sub("", s_auth, count=1))
-            authorization = self.build_digest_header(r.request.method, r.request.url)
+            state.set_challenge(s_auth)
+            authorization = await self._async_authorization(r.request, state)
             if authorization is None:
+                state.last_nonce = ""
                 return r
 
             state.num_401_calls += 1  # type: ignore[operator]
-            if state.pos is not None:
+            if state.pos is not None and state.chal.get("qop") != "auth-int":
                 if iscoroutinefunction(r.request.body.seek):
                     await r.request.body.seek(state.pos)
                 else:
@@ -321,14 +369,14 @@ class HTTPDigestAuth(AuthBase):
         s_auth = r.headers.get("www-authenticate", "")
 
         if "digest" in s_auth.lower() and state.num_401_calls < 2:  # type: ignore[operator]
-            pat = re.compile(r"digest ", flags=re.IGNORECASE)
-            state.chal = parse_dict_header(pat.sub("", s_auth, count=1))
-            authorization = self.build_digest_header(r.request.method, r.request.url)
+            state.set_challenge(s_auth)
+            authorization = self._authorization(r.request, state)
             if authorization is None:
+                state.last_nonce = ""
                 return r
 
             state.num_401_calls += 1  # type: ignore[operator]
-            if state.pos is not None:
+            if state.pos is not None and state.chal.get("qop") != "auth-int":
                 r.request.body.seek(state.pos)
 
             # Consume content and release the original connection
@@ -354,9 +402,6 @@ class HTTPDigestAuth(AuthBase):
         self.init_per_thread_state()
         state = self._thread_local.get(None)
         assert state is not None
-        # If we have a saved nonce, skip the 401
-        if state.last_nonce:
-            r.headers["Authorization"] = self.build_digest_header(r.method, r.url)
         try:
             state.pos = r.body.tell()
         except AttributeError:
@@ -365,6 +410,10 @@ class HTTPDigestAuth(AuthBase):
             # file position of the previous body. Ensure it's set to
             # None.
             state.pos = None
+        if state.last_nonce:
+            authorization = self._authorization(r, state)
+            if authorization is not None:
+                r.headers["Authorization"] = authorization
         # Register sync hooks only - use AsyncHTTPDigestAuth for async sessions
         r.register_hook("response", self.handle_401)
         r.register_hook("response", self.handle_redirect)
@@ -405,9 +454,6 @@ class AsyncHTTPDigestAuth(HTTPDigestAuth, AsyncAuthBase):
         self.init_per_thread_state()
         state = self._thread_local.get(None)
         assert state is not None
-        # If we have a saved nonce, skip the 401
-        if state.last_nonce:
-            r.headers["Authorization"] = self.build_digest_header(r.method, r.url)
         try:
             if iscoroutinefunction(r.body.tell):
                 state.pos = await r.body.tell()
@@ -420,6 +466,10 @@ class AsyncHTTPDigestAuth(HTTPDigestAuth, AsyncAuthBase):
             # file position of the previous body. Ensure it's set to
             # None.
             state.pos = None
+        if state.last_nonce:
+            authorization = await self._async_authorization(r, state)
+            if authorization is not None:
+                r.headers["Authorization"] = authorization
         # Register async hooks only
         r.register_hook("response", self.async_handle_401)
         r.register_hook("response", self.handle_redirect)

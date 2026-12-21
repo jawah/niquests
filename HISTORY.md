@@ -11,6 +11,8 @@ Release History
 
 **Changed**
 - Up to 10% overall throughput performance improvement regardless of the protocol.
+- Both Digest clients now support `qop=auth-int` for buffered bodies and seekable uploads. They prefer `auth` when both modes are offered and send `qop` and `algorithm` as unquoted tokens per RFC 7616.
+- Digest authentication now raises `ValueError` naming the requested algorithm if the runtime disables it or lacks support for it.
 
 **Fixed**
 - Requests using `json=` with MeteorJSON now raise `InvalidJSONError` for NaN and infinities instead of silently sending `null`.
@@ -21,7 +23,7 @@ Release History
 - Streamed downloads now set `download_progress.is_completed` on successful completion. Interrupted or malformed async streams now set `any_error` and remain incomplete.
 - For a declared length of zero, `TransferProgress.percentage` now returns 0% before completion and 100% afterward.
 - When `json()` fails on an undecodable binary response, `text` now stays `None` and `JSONDecodeError.doc` stays empty in both clients.
-- Digest authentication now returns the original 401 when the server offers only `auth-int`, avoiding a retry with `Authorization: None`.
+- Digest authentication now returns the original 401 for unsupported challenges or when `auth-int` requires replaying a non-seekable upload.
 - Digest authentication now rewinds uploads only for a retry and awaits asynchronous file rewinds before resending the body.
 - Pickling a session now preserves QUIC cache exclusions in both clients. Caches restored from older pickles accept new entries again.
 - To pickle an `AsyncResponse`, first buffer the body with `await response.content`. An unbuffered body now raises `TypeError`, or `MultiplexingError` if the response is still pending.
