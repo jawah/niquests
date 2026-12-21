@@ -150,12 +150,28 @@ async def test_async_digest_auth_reuses_nonce(httpbin, qop):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("client", ["sync", "async"])
-async def test_digest_auth_int_does_not_replay_gzip_pipe(httpbin, client):
-    url = httpbin("digest-auth", "auth-int", "user", "pass")
+async def test_digest_auth_int_does_not_replay_gzip_pipe(client):
+    def handler(sock):
+        sock.settimeout(5)
+        with sock.makefile("rb") as stream:
+            stream.readline()
+            headers = parse_headers(stream)
+            # Closing with unread upload bytes can reset the connection before the client receives the 401.
+            body = stream.read(int(headers.get("Content-Length", 0)))
+        authorized = "Authorization" in headers
+        if authorized:
+            reply = b"200 OK"
+        else:
+            reply = b'401 Unauthorized\r\nWWW-Authenticate: Digest realm="test", nonce="abc", algorithm=SHA-256, qop="auth-int"'
+        sock.sendall(b"HTTP/1.1 " + reply + b"\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+        return authorized, body
+
+    server = Server(handler, requests_to_handle=3)
     reader, writer = os.pipe()
     with os.fdopen(writer, "wb") as out:
         out.write(gzip.compress(b"payload"))
-    with os.fdopen(reader, "rb") as raw, gzip.GzipFile(fileobj=raw) as pipe:
+    with os.fdopen(reader, "rb") as raw, gzip.GzipFile(fileobj=raw) as pipe, server as (host, port):
+        url = f"http://{host}:{port}/"
         headers = {"Content-Length": "7"}
         if client == "sync":
             with niquests.Session(auth=niquests.auth.HTTPDigestAuth("user", "pass")) as s:
@@ -168,6 +184,7 @@ async def test_digest_auth_int_does_not_replay_gzip_pipe(httpbin, client):
         assert r.status_code == 401
         assert not r.history
         assert "Authorization" not in r.request.headers
+    assert server.handler_results == [(False, b""), (True, b""), (False, b"payload")]
 
 
 @pytest.mark.asyncio
