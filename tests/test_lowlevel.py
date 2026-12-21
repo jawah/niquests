@@ -84,6 +84,20 @@ def assert_chunked_upload(server, expected):
     assert received == expected
 
 
+def test_chunked_upload_with_absolute_seek_only():
+    class AbsoluteSeekStream(io.BytesIO):
+        def seek(self, offset):
+            return super().seek(offset)
+
+    data = AbsoluteSeekStream(b"skip-payload")
+    data.seek(5)
+    server = Server.basic_response_server(request_timeout=0.1)
+    with server as (host, port):
+        r = niquests.post(f"http://{host}:{port}/", data=data)
+    assert r.status_code == 200
+    assert_chunked_upload(server, b"payload")
+
+
 def test_chunked_gzip_upload(gzip_upload):
     fp, expected = gzip_upload
     server = Server.basic_response_server(request_timeout=0.1)
@@ -155,6 +169,32 @@ class TestInvalidChunkSize:
                 assert await chunks.__anext__() == b"abc"
                 with pytest.raises(niquests.exceptions.ChunkedEncodingError):
                     await chunks.__anext__()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("client", ["sync", "async"])
+@pytest.mark.parametrize("raw", [True, False])
+async def test_download_progress_with_redacted_length(httpbin, client, raw):
+    def redact_length(response, **kwargs):
+        # The transport has already parsed the length before the hook runs.
+        response.headers["Content-Length"] = "redacted"
+
+    url = httpbin("base64/YWJjZGVmZ2g=")
+    if client == "sync":
+        with niquests.get(url, stream=True, hooks={"response": redact_length}) as r:
+            body = b"".join(r.iter_raw(4) if raw else r.iter_content(4))
+    else:
+        async with niquests.AsyncSession() as s:
+            async with await s.get(url, stream=True, hooks={"response": redact_length}) as r:
+                chunks = await r.iter_raw(4) if raw else await r.iter_content(4)
+                body = b"".join([chunk async for chunk in chunks])
+
+    assert body == b"abcdefgh"
+    assert r.download_progress.total == len(body)
+    assert r.download_progress.content_length is None
+    assert r.download_progress.percentage is None
+    assert r.download_progress.is_completed
+    assert not r.download_progress.any_error
 
 
 @pytest.fixture(params=["disconnect", "timeout"])
@@ -1766,6 +1806,27 @@ async def test_h2_response_hook_failure(h2_server, client, stream):
     assert second.status_code == 200
     # Older transports close the connection instead of resetting just the stream.
     assert streams in ([1, 3], [1, 1])
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_h2_gather_hook_attribute_error(h2_server, explicit):
+    url, kwargs, _ = h2_server
+    calls = []
+
+    def fail(response):
+        calls.append(response)
+        raise AttributeError("hook failed")
+
+    with niquests.Session(**kwargs) as s:
+        response = s.get(url, hooks={"response": fail})
+        assert response.lazy
+        # Implicit resolution can hide AttributeError. Explicit gather must propagate it.
+        if explicit:
+            with pytest.raises(AttributeError, match="hook failed"):
+                s.gather(response)
+        else:
+            assert response.status_code == 200
+        assert calls == [response]
 
 
 def test_h2_saturated_pool(h2_server):

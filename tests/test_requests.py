@@ -624,6 +624,18 @@ class TestRequests:
             s.get(httpbin("cookies/set?keep=2"), headers={"X-Accept-Cookies": "yes"}, allow_redirects=False)
             assert s.get(httpbin("cookies")).json()["cookies"] == {"keep": "2"}
 
+    def test_cookie_response_headers(self, httpbin):
+        class CustomCookieJar(cookielib.CookieJar):
+            def extract_cookies(self, response, request):
+                self.fields = response.getheaders("Set-Cookie") or response.info().get_all("Set-Cookie")
+                super().extract_cookies(response, request)
+
+        with Session() as s:
+            s.cookies = CustomCookieJar()
+            s.get(httpbin("cookies/set?a=1&b=2"), allow_redirects=False)
+            assert len(s.cookies.fields) == 2
+            assert s.get(httpbin("cookies")).json()["cookies"] == {"a": "1", "b": "2"}
+
     def test_cookie_request_without_scheme(self):
         request = niquests.cookies.MockRequest(niquests.Request("GET", "/cookies"))
         assert request.get_type() is None
