@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pickle
+
 import pytest
 
 from niquests import Session
@@ -54,6 +56,15 @@ class TestMultiplexed:
             assert resp.lazy
 
             assert resp.status_code == 200
+
+    def test_lazy_response_pickling(self):
+        with Session(multiplexed=True, **self.session_kwargs) as s:
+            resp = s.get(f"{self.httpbin.https_url}/get")
+            assert resp.lazy
+            restored = pickle.loads(pickle.dumps(resp))
+            assert not resp.lazy
+            assert restored.status_code == 200
+            assert restored.json() == resp.json()
 
     def test_post_data_with_multiplexed(self):
         responses = []

@@ -247,6 +247,13 @@ class QuicSharedCache(SharableLimitedDict):
         super().__init__(max_size)
         self._exclusion_store: typing.MutableMapping[typing.Any, typing.Any] = {}
 
+    def __getstate__(self) -> dict[str, typing.Any]:
+        return {**super().__getstate__(), "_exclusion_store": self._exclusion_store}
+
+    def __setstate__(self, state: dict[str, typing.Any]) -> None:
+        super().__setstate__(state)
+        self._exclusion_store = state.get("_exclusion_store", {})
+
     def add_domain(self, host: str, port: int | None = None, alt_port: int | None = None) -> None:
         if port is None:
             port = 443
@@ -285,9 +292,8 @@ class AsyncQuicSharedCache(QuicSharedCache):
         self._lock = DummyLock()
 
     def __setstate__(self, state: dict[str, typing.Any]) -> None:
+        super().__setstate__(state)
         self._lock = DummyLock()
-        self._store = state["_store"]
-        self._max_size = state["_max_size"]
 
 
 class DummyLock:

@@ -4,6 +4,7 @@ import asyncio
 import gzip
 import json
 import os
+import pickle
 from unittest import mock
 
 import pytest
@@ -357,6 +358,26 @@ class TestAsyncWithMultiplex:
             assert resp.status_code == 200
             assert len(resp.history) == 3
             assert all(isinstance(_, Response) for _ in resp.history)
+
+    async def test_lazy_response_pickling(self):
+        async with AsyncSession(multiplexed=True, **self.session_kwargs) as s:
+            resp = await s.get(f"{self.httpbin.https_url}/get")
+            assert resp.lazy
+            with pytest.raises(MultiplexingError):
+                pickle.dumps(resp)
+
+            await s.gather(resp)
+            restored = pickle.loads(pickle.dumps(resp))
+            assert restored.status_code == 200
+            assert restored.json() == resp.json()
+
+            resp = await s.get(f"{self.httpbin.https_url}/get", stream=True)
+            assert resp.lazy
+            with pytest.raises(MultiplexingError, match=r"await response\.content"):
+                pickle.dumps(resp)
+
+            content = await resp.content
+            assert await pickle.loads(pickle.dumps(resp)).content == content
 
     async def test_awaitable_stream_redirect_direct_access_with_lazy(self):
         async with AsyncSession(multiplexed=True, **self.session_kwargs) as s:

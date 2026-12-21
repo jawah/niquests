@@ -1922,8 +1922,9 @@ class TestRequests:
         with pytest.raises(expected):
             next(r.iter_content(1024))
 
-    def test_request_and_response_are_pickleable(self, httpbin):
-        r = niquests.get(httpbin("get"))
+    @pytest.mark.parametrize("stream", (False, True))
+    def test_request_and_response_are_pickleable(self, httpbin, stream):
+        r = niquests.get(httpbin("get"), stream=stream)
 
         # verify we can pickle the original request
         assert pickle.loads(pickle.dumps(r.request))
@@ -1933,6 +1934,28 @@ class TestRequests:
         pr = pickle.loads(pickle.dumps(r))
         assert r.request.url == pr.request.url
         assert r.request.headers == pr.request.headers
+        assert pr.raw is None
+        assert pr.json()["url"] == r.url
+
+    @pytest.mark.asyncio
+    async def test_async_response_pickling(self, httpbin):
+        async with await niquests.aget(httpbin("get"), stream=True) as r:
+            with pytest.raises(TypeError, match=r"await response\.content"):
+                pickle.dumps(r)
+
+            content = await r.content
+            pr = pickle.loads(pickle.dumps(r))
+
+        assert pr.raw is None
+        assert await pr.content == content
+        assert (await pr.json())["url"] == r.url
+
+    @pytest.mark.asyncio
+    async def test_async_response_pickling_after_iteration(self, httpbin):
+        async with await niquests.aget(httpbin("get"), stream=True) as r:
+            assert [chunk async for chunk in await r.iter_content(128)]
+            with pytest.raises(TypeError, match=r"await response\.content"):
+                pickle.dumps(r)
 
     def test_prepared_request_is_pickleable(self, httpbin):
         p = niquests.Request("GET", httpbin("get")).prepare()
@@ -1996,14 +2019,65 @@ class TestRequests:
         assert error.response == response
 
     def test_session_pickling(self, httpbin):
-        r = niquests.Request("GET", httpbin("get"))
-        s = niquests.Session()
+        with niquests.Session(base_url=httpbin(), headers={"X-Test": "pickle"}, auth=("user", "pass")) as s:
+            s.get("/cookies/set?foo=bar", allow_redirects=False)
+            s.quic_cache_layer.add_domain("example.test", alt_port=8443)
+            s.quic_cache_layer.exclude_domain("excluded.test")
+            data = pickle.dumps(s)
 
-        s = pickle.loads(pickle.dumps(s))
-        s.proxies = getproxies()
+        with pickle.loads(data) as s:
+            r = s.send(s.prepare_request(niquests.Request("GET", "/headers")))
+            self._check_pickled_session(s, r)
 
-        r = s.send(r.prepare())
+    @pytest.mark.asyncio
+    async def test_async_session_pickling(self, httpbin):
+        async with niquests.AsyncSession(base_url=httpbin(), headers={"X-Test": "pickle"}, auth=("user", "pass")) as s:
+            await s.get("/cookies/set?foo=bar", allow_redirects=False)
+            s.quic_cache_layer.add_domain("example.test", alt_port=8443)
+            s.quic_cache_layer.exclude_domain("excluded.test")
+            data = pickle.dumps(s)
+
+        async with pickle.loads(data) as s:
+            r = await s.get("/headers")
+            self._check_pickled_session(s, r)
+
+    def _check_pickled_session(self, s, r):
         assert r.status_code == 200
+        headers = r.json()["headers"]
+        assert headers["X-Test"] == "pickle"
+        assert headers["Authorization"] == "Basic dXNlcjpwYXNz"
+        assert headers["Cookie"] == "foo=bar"
+
+        cache = s.quic_cache_layer
+        assert cache["example.test", 443] == ("example.test", 8443)
+        cache.add_domain("excluded.test")
+        assert ("excluded.test", 443) not in cache
+        cache.add_domain("excluded.test", port=8443)
+        assert cache["excluded.test", 8443] == ("excluded.test", 8443)
+
+        # Removing a cached domain also excludes it from future additions.
+        del cache["example.test", 443]
+        cache.add_domain("example.test")
+        assert ("example.test", 443) not in cache
+
+    def test_adapter_pickling(self, httpbin):
+        retry = urllib3.util.Retry(total=1, status_forcelist=[503])
+        with niquests.Session(retries=retry, disable_http2=True, disable_http3=True) as s:
+            adapter = pickle.loads(pickle.dumps(s.get_adapter(httpbin())))
+            s.mount(httpbin(), adapter)
+            assert s.get(httpbin("get")).connection is adapter
+            with pytest.raises(RetryError):
+                s.get(httpbin("status/503"))
+
+    @pytest.mark.asyncio
+    async def test_async_adapter_pickling(self, httpbin):
+        retry = urllib3.util.Retry(total=1, status_forcelist=[503])
+        async with niquests.AsyncSession(retries=retry, disable_http2=True, disable_http3=True) as s:
+            adapter = pickle.loads(pickle.dumps(s.get_adapter(httpbin())))
+            s.mount(httpbin(), adapter)
+            assert (await s.get(httpbin("get"))).connection is adapter
+            with pytest.raises(RetryError):
+                await s.get(httpbin("status/503"))
 
     def test_fixes_1329(self, httpbin):
         """Ensure that header updates are done case-insensitively."""

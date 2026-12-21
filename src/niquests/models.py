@@ -1777,6 +1777,17 @@ class AsyncResponse(Response):
     async def __aexit__(self, exc_type, exc_val, exc_tb):
         await self.close()
 
+    def __getstate__(self):
+        lazy = self.lazy
+        if lazy or self._content is False:
+            error = MultiplexingError if lazy else TypeError
+            raise error(
+                "Cannot pickle an AsyncResponse without a buffered body. "
+                "Read the body with `await response.content` before pickling. "
+                "Iterating over the stream does not buffer the body."
+            )
+        return super().__getstate__()
+
     def __getattribute__(self, item):
         if item in AsyncResponse.__lazy_attrs__ and self.lazy:
             raise MultiplexingError(
