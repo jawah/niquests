@@ -5,6 +5,7 @@ import gzip
 import json
 import os
 import pickle
+import sys
 from http.client import parse_headers
 from unittest import mock
 
@@ -222,8 +223,9 @@ async def test_async_gzip_upload_with_known_length(httpbin, tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("client", ["sync", "async"])
 @pytest.mark.parametrize("compressed", (False, True))
-async def test_async_redirect_with_pipe(compressed):
+async def test_redirect_with_pipe(client, compressed):
     server = Server.text_response_server(
         "HTTP/1.1 307 Temporary Redirect\r\nLocation: /target\r\nContent-Length: 0\r\n\r\n", request_timeout=0.1
     )
@@ -231,12 +233,15 @@ async def test_async_redirect_with_pipe(compressed):
     with os.fdopen(writer, "wb") as out:
         out.write(gzip.compress(b"payload") if compressed else b"payload")
     with os.fdopen(reader, "rb") as pipe:
-        # Only gzip can report its position. Neither stream can rewind the pipe.
         with gzip.GzipFile(fileobj=pipe) if compressed else pipe as stream:
-            fp = aiofiles.threadpool.wrap(stream)
-            message = "error occurred when rewinding" if compressed else "Unable to rewind"
+            # On POSIX gzip reports a position but fails when it tries to seek.
+            message = "error occurred when rewinding" if compressed and sys.platform != "win32" else "Unable to rewind"
             with server as (host, port), pytest.raises(UnrewindableBodyError, match=message):
-                await niquests.apost(f"http://{host}:{port}/", data=fp)
+                url = f"http://{host}:{port}/"
+                if client == "sync":
+                    niquests.post(url, data=stream)
+                else:
+                    await niquests.apost(url, data=aiofiles.threadpool.wrap(stream))
     assert b"payload" in server.handler_results[0]
 
 

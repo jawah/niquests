@@ -1680,6 +1680,12 @@ def h2_server(request):
     streams = []
     release = threading.Event()
 
+    def close_tls(conn):
+        # Send close_notify without waiting for the client to reply.
+        conn.setblocking(False)
+        with suppress(ssl.SSLWantReadError):
+            conn.unwrap().close()
+
     def handler(sock):
         sock.settimeout(5)
         if mode == "proxy":
@@ -1714,6 +1720,8 @@ def h2_server(request):
                             with socket.socket(fileno=conn.detach()) as plain:
                                 plain.sendall(b"not a TLS record")
                                 release.wait(5)
+                        elif mode in ("ws_close", "ws_eof"):
+                            close_tls(conn)
                         elif mode == "ws_reset":
                             h2.reset_stream(event.stream_id, error_code=8)
                             conn.sendall(h2.data_to_send())
@@ -1731,6 +1739,7 @@ def h2_server(request):
                         )
                         continue
                     if mode == "disconnect":
+                        close_tls(conn)
                         return
                     if mode == "timeout":
                         release.wait(5)

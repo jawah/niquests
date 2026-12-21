@@ -305,6 +305,8 @@ class TestOnlineCertificateRevocationProtocol:
             resolver=traefik_resolver,
             verify=ROOT_CA,
             timeout=5,
+            # HTTP/3 supplies the issuer directly, bypassing the second download.
+            disable_http3=status == "issuer_version",
             revocation_configuration=RevocationConfiguration(strict_mode=strict),
         ) as session:
             if status == "error_with_answer":
@@ -350,6 +352,8 @@ class TestOnlineCertificateRevocationProtocol:
             resolver=traefik_resolver,
             verify=ROOT_CA,
             timeout=5,
+            # HTTP/3 supplies the issuer directly, bypassing the second download.
+            disable_http3=status == "issuer_version",
             revocation_configuration=RevocationConfiguration(strict_mode=strict),
         ) as session:
             if status == "error_with_answer":

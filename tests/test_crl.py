@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import pickle
 import sys
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 
 import pytest
 from niquests.packages.urllib3.exceptions import SecurityWarning
@@ -28,16 +28,19 @@ def revocation_server(directory, name, requests_to_handle=1):
 
     def handler(sock):
         sock.settimeout(5)
-        with context.wrap_socket(sock, server_side=True) as conn:
-            with conn.makefile("rb") as request:
-                try:
-                    line = request.readline()
-                except ConnectionResetError:
-                    # A revoked certificate can cause a reset before the HTTP request.
+        with ExitStack() as stack:
+            try:
+                conn = stack.enter_context(context.wrap_socket(sock, server_side=True))
+                request = stack.enter_context(conn.makefile("rb"))
+                line = request.readline()
+            except (ConnectionAbortedError, ConnectionResetError):
+                # Rejecting a revoked certificate can abort the handshake on Windows.
+                if name.startswith("revoked-"):
                     return b""
-                if not line:
-                    return b""
-                parse_headers(request)
+                raise
+            if not line:
+                return b""
+            parse_headers(request)
             conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
             return line
 
