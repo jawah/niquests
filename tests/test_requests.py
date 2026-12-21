@@ -2167,6 +2167,27 @@ class TestRequests:
         cache.add_domain("example.test")
         assert ("example.test", 443) not in cache
 
+    def test_session_pickled_without_json_encoder(self, httpbin):
+        with niquests.Session() as s:
+            state = s.__getstate__()
+        del state["json_encoder"]
+        restored = niquests.Session.__new__(niquests.Session)
+        restored.__setstate__(state)
+        with restored:
+            r = restored.post(httpbin("post"), json={"value": 42})
+            assert r.json()["json"] == {"value": 42}
+
+    @pytest.mark.asyncio
+    async def test_async_session_pickled_without_json_encoder(self, httpbin):
+        async with niquests.AsyncSession() as s:
+            state = s.__getstate__()
+        del state["json_encoder"]
+        restored = niquests.AsyncSession.__new__(niquests.AsyncSession)
+        restored.__setstate__(state)
+        async with restored:
+            r = await restored.post(httpbin("post"), json={"value": 42})
+            assert r.json()["json"] == {"value": 42}
+
     def test_adapter_pickling(self, httpbin):
         retry = urllib3.util.Retry(total=1, status_forcelist=[503])
         with niquests.Session(retries=retry, disable_http2=True, disable_http3=True) as s:

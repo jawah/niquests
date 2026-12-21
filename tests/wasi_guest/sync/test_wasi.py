@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import pickle
 import time
 
 import pytest
@@ -15,6 +16,12 @@ def test_buffered_get(httpbin_target):
     response = niquests.get(f"{http_origin}/get")
     response.raise_for_status()
     assert response.json()["url"] == f"{http_origin}/get"
+
+    with niquests.Session(base_url=http_origin) as session:
+        data = pickle.dumps(session)
+    with pickle.loads(data) as restored:
+        assert restored.get_adapter("http://") is restored.get_adapter("https://")
+        assert restored.get("/get").json()["url"] == f"{http_origin}/get"
 
 
 def test_streamed_get_and_close_before_eof(httpbin_target):

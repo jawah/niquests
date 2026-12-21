@@ -3,6 +3,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import io
+import pickle
 import sys
 import threading
 from contextlib import nullcontext
@@ -1343,7 +1344,7 @@ def h2_server(request):
                 context.wrap_socket(sock, server_side=True).close()
             return
 
-        with context.wrap_socket(sock, server_side=True) as conn:
+        with nullcontext(sock) if mode == "h2c" else context.wrap_socket(sock, server_side=True) as conn:
             h2 = H2Connection(config=H2Configuration(client_side=False))
             h2.initiate_connection()
             h2.update_settings({SettingCodes.MAX_CONCURRENT_STREAMS: 1})
@@ -1361,7 +1362,7 @@ def h2_server(request):
                     if mode == "timeout":
                         release.wait(5)
                         return
-                    if mode == "success":
+                    if mode in ("success", "h2c"):
                         headers = [(":status", "200")]
                     else:
                         headers = [(":status", "503"), ("retry-after", "bad" if mode == "invalid" else "0")]
@@ -1391,10 +1392,34 @@ def h2_server(request):
             kwargs["timeout"] = (0.5, 2, 3)
         if mode == "proxy":
             kwargs["proxies"] = {"https": f"http://{host}:{port}"}
+        scheme = "http" if mode == "h2c" else "https"
         try:
-            yield f"https://{host}:{port}/", kwargs, streams
+            yield f"{scheme}://{host}:{port}/", kwargs, streams
         finally:
             release.set()
+
+
+@pytest.mark.parametrize("h2_server", ["h2c"], indirect=True)
+def test_pickled_adapter_without_http1(h2_server):
+    url, _, streams = h2_server
+    with niquests.Session(disable_http1=True) as s:
+        s.mount(url, pickle.loads(pickle.dumps(s.get_adapter(url))))
+        r = s.get(url, timeout=5)
+        assert r.status_code == 200
+        assert r.raw.version == 20
+        assert streams == [1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("h2_server", ["h2c"], indirect=True)
+async def test_async_pickled_adapter_without_http1(h2_server):
+    url, _, streams = h2_server
+    async with niquests.AsyncSession(disable_http1=True) as s:
+        s.mount(url, pickle.loads(pickle.dumps(s.get_adapter(url))))
+        r = await s.get(url, timeout=5)
+        assert r.status_code == 200
+        assert r.raw.version == 20
+        assert streams == [1]
 
 
 def test_h2_saturated_pool(h2_server):
