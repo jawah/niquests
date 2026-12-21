@@ -275,9 +275,22 @@ def pending_revocation_proxy(requires_revocation_stack, request):
             release.set()
 
 
-@pytest.fixture(scope="module", params=["bad_gateway", "incomplete", "truncated", "bad_signature", "timeout"])
+@pytest.fixture(
+    scope="module",
+    params=[
+        "bad_gateway",
+        "incomplete",
+        "truncated",
+        "empty",
+        "bad_signature",
+        "unaligned",
+        "expired",
+        "timeout",
+    ]
+    + (["issuer_incomplete", "issuer_der", "issuer_pem"] if sys.version_info < (3, 10) else []),
+)
 def revocation_proxy(requires_revocation_stack, request):
-    """Serve the local issuer normally and damage only the revocation reply."""
+    """Serve a controlled issuer or revocation response over loopback HTTP."""
     from cryptography import x509
     from cryptography.x509 import ocsp
     from pytest_httpbin.serve import Server
@@ -286,13 +299,69 @@ def revocation_proxy(requires_revocation_stack, request):
 
     error = request.param
 
+    if error in ("unknown", "expired"):
+        from tests.revocation.ocsp_responder import load_certificate, response_signer
+
+        sign = response_signer(DIRECTORY)
+        leaf = load_certificate(DIRECTORY / "good-ocsp.pem")
+
     def proxy(environ, start_response):
         path = urlsplit(environ["PATH_INFO"]).path
         if path == "/intermediate.der":
+            if error == "issuer_incomplete":
+                data = (DIRECTORY / "intermediate.der").read_bytes()
+                start_response("200 OK", [("Content-Length", str(len(data)))])
+                return [data[:16]]
             start_response("200 OK", [])
+            if error == "issuer_der":
+                return [(DIRECTORY / "intermediate.der").read_bytes()[:16]]
+            if error == "issuer_pem":
+                return [b"-----BEGIN CERTIFICATE-----\ninvalid\n-----END CERTIFICATE-----"]
+            if error == "issuer_version":
+                # An unknown X.509 version cannot be encoded in the OCSP request.
+                data = (DIRECTORY / "intermediate.der").read_bytes()
+                return [data.replace(b"\xa0\x03\x02\x01\x02", b"\xa0\x03\x02\x01\x03", 1)]
             return [(DIRECTORY / "intermediate.pem").read_bytes()]
 
         body = environ["wsgi.input"].read(int(environ.get("CONTENT_LENGTH") or 0))
+        if error == "expired":
+            from datetime import datetime, timedelta, timezone
+
+            from cryptography.hazmat.primitives import hashes
+            from cryptography.hazmat.primitives.serialization import Encoding, load_pem_private_key
+
+            now = datetime.now(timezone.utc)
+            issued, expired = now - timedelta(hours=2), now - timedelta(hours=1)
+            if path == "/intermediate.crl":
+                issuer = load_certificate(DIRECTORY / "intermediate.pem")
+                key = load_pem_private_key((DIRECTORY / "intermediate.key").read_bytes(), password=None)
+                reply = (
+                    x509.CertificateRevocationListBuilder()
+                    .issuer_name(issuer.subject)
+                    .last_update(issued)
+                    .next_update(expired)
+                    .sign(key, hashes.SHA256())
+                )
+            else:
+                query = ocsp.load_der_ocsp_request(body)
+                reply = sign(
+                    leaf, this_update=issued, next_update=expired, algorithm=query.hash_algorithm, extensions=query.extensions
+                )
+            start_response("200 OK", [])
+            return [reply.public_bytes(Encoding.DER)]
+        if error in ("unknown", "try_later"):
+            from cryptography.hazmat.primitives.serialization import Encoding
+
+            if error == "unknown":
+                query = ocsp.load_der_ocsp_request(body)
+                reply = sign(leaf, ocsp.OCSPCertStatus.UNKNOWN, algorithm=query.hash_algorithm, extensions=query.extensions)
+            else:
+                reply = ocsp.OCSPResponseBuilder.build_unsuccessful(ocsp.OCSPResponseStatus.TRY_LATER)
+            start_response("200 OK", [("Content-Type", "application/ocsp-response")])
+            return [reply.public_bytes(Encoding.DER)]
+        if error == "empty":
+            start_response("204 No Content", [])
+            return [b""]
         if error == "timeout":
             # The strict responder read timeout is one second.
             threading.Event().wait(1.5)
@@ -319,6 +388,12 @@ def revocation_proxy(requires_revocation_stack, request):
         start_response("200 OK", [])
         if error == "truncated":
             return [data[:16]]
+        if error == "error_with_answer":
+            # Malformed OCSP reply with a TRY_LATER status and a signed answer.
+            return [data.replace(b"\x0a\x01\x00", b"\x0a\x01\x03", 1)]
+        if error == "unaligned":
+            # Declare one unused bit in the DER signature BIT STRING.
+            return [data.replace(b"\x00" + signature, b"\x01" + bytes(len(signature)), 1)]
         return [data.replace(signature, bytes([signature[0] ^ 1]) + signature[1:], 1)]
 
     with Server(application=proxy) as server:

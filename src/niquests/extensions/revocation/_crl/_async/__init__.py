@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import datetime
-import ssl
 import typing
 import warnings
 from contextlib import asynccontextmanager
@@ -21,7 +20,7 @@ from .....packages.urllib3.contrib.resolver._async import AsyncBaseResolver
 from .....packages.urllib3.exceptions import SecurityWarning
 from .....typing import ProxyType
 from .....utils import is_cancelled_error_root_cause, is_private_ip
-from ..._ocsp import _parse_x509_der_cached, _str_fingerprint_of, readable_revocation_reason
+from ..._ocsp import _parse_issuer, _parse_x509_der_cached, _response_expired, _str_fingerprint_of, readable_revocation_reason
 
 
 class InMemoryRevocationList:
@@ -176,10 +175,6 @@ async def verify(
     if cache is None:
         cache = InMemoryRevocationList()
 
-    if not strict:
-        if cache.failure_count >= 4:
-            return
-
     # some corporate environment
     # have invalid OCSP implementation
     # they use a cert that IS NOT in the chain
@@ -249,6 +244,9 @@ async def verify(
 
             return
 
+        if not strict and cache.failure_count >= 4:
+            return
+
         from .....async_session import AsyncSession
 
         async with AsyncSession(resolver=resolver, happy_eyeballs=happy_eyeballs) as session:
@@ -283,14 +281,7 @@ async def verify(
                             raw_intermediary_content = raw_intermediary_response.content
 
                             if raw_intermediary_content is not None:
-                                # binary DER
-                                if b"-----BEGIN CERTIFICATE-----" not in raw_intermediary_content:
-                                    issuer_certificate = Certificate(raw_intermediary_content)
-                                # b64 PEM
-                                elif b"-----BEGIN CERTIFICATE-----" in raw_intermediary_content:
-                                    issuer_certificate = Certificate(
-                                        ssl.PEM_cert_to_DER_cert(raw_intermediary_content.decode())
-                                    )
+                                issuer_certificate = _parse_issuer(raw_intermediary_content)
 
                 # Well! We're out of luck. No further should we go.
                 if issuer_certificate is None:
@@ -359,17 +350,13 @@ async def verify(
                                 "because the CRL response received has been tampered. "
                                 "You could be targeted by a MITM attack."
                             )
-                    except ValueError:
+                    except (ValueError, CryptoError):
                         if strict:
-                            warnings.warn(
-                                (
-                                    f"Unable to insure that the remote peer ({r.url}) has a currently valid "
-                                    "certificate via CRL. You are seeing this warning due to enabling strict "
-                                    "mode for OCSP / Revocation check. "
-                                    "Reason: The X509 CRL is signed using an unsupported algorithm."
-                                ),
-                                SecurityWarning,
-                            )
+                            warnings.warn(f"Unable to verify the response signature via CRL for {r.url}.", SecurityWarning)
+                        return
+
+                if _response_expired(crl.next_update_at, r.url, "CRL", strict):
+                    return
 
                 cache.save(peer_certificate, issuer_certificate, crl, crl_distribution_point)
 

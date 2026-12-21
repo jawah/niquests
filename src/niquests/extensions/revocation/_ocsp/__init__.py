@@ -9,6 +9,7 @@ import warnings
 from functools import lru_cache
 from hashlib import sha256
 from random import randint
+from time import time
 
 from qh3._hazmat import (
     Certificate,
@@ -34,6 +35,34 @@ def _parse_x509_der_cached(der: bytes) -> Certificate:
     return Certificate(der)
 
 
+def _parse_issuer(content: bytes) -> Certificate | None:
+    try:
+        if b"-----BEGIN CERTIFICATE-----" in content:
+            content = ssl.PEM_cert_to_DER_cert(content.decode())
+        return Certificate(content)
+    except (ValueError, CryptoError):
+        return None
+
+
+def _response_expired(next_update: int | None, url: str | None, protocol: str, strict: bool) -> bool:
+    if next_update is None or next_update > time():
+        return False
+
+    if strict:
+        warnings.warn(f"Unable to verify {url} via {protocol}. The response has expired.", SecurityWarning)
+    return True
+
+
+def _ocsp_cache_expired(response: OCSPResponse, unknown_until: float) -> bool:
+    if response.certificate_status == OCSPCertStatus.REVOKED:
+        return False
+
+    now = time()
+    if response.certificate_status == OCSPCertStatus.UNKNOWN and now >= unknown_until:
+        return True
+    return response.next_update is not None and now >= response.next_update
+
+
 @lru_cache(maxsize=64)
 def _fingerprint_raw_data(payload: bytes) -> str:
     return "".join([format(i, "02x") for i in sha256(payload).digest()])
@@ -52,6 +81,7 @@ class InMemoryRevocationStatus:
         self._max_size: int = max_size
         self._store: dict[str, OCSPResponse] = {}
         self._issuers_map: dict[str, Certificate] = {}
+        self._unknown_until: dict[str, float] = {}
         self._timings: list[datetime.datetime] = []
         self._failure_count: int = 0
         self._access_lock = threading.RLock()
@@ -70,6 +100,7 @@ class InMemoryRevocationStatus:
                 "_store": {k: v.serialize() for k, v in self._store.items()},
                 "_issuers_map": {k: v.serialize() for k, v in self._issuers_map.items()},
                 "_failure_count": self._failure_count,
+                "_unknown_until": self._unknown_until.copy(),
             }
 
     @contextlib.contextmanager
@@ -101,6 +132,7 @@ class InMemoryRevocationStatus:
         self._max_size = state["_max_size"]
         self._failure_count = state["_failure_count"] if "_failure_count" in state else 0
 
+        self._unknown_until = state.get("_unknown_until", {})
         self._store = {}
 
         for k, v in state["_store"].items():
@@ -155,11 +187,11 @@ class InMemoryRevocationStatus:
 
             cached_response = self._store[fingerprint]
 
-            if cached_response.certificate_status == OCSPCertStatus.GOOD:
-                if cached_response.next_update and datetime.datetime.now().timestamp() >= cached_response.next_update:
-                    del self._store[fingerprint]
-                    return None
-                return cached_response
+            # Old pickles have no receipt time, so refresh UNKNOWN on first use.
+            if _ocsp_cache_expired(cached_response, self._unknown_until.get(fingerprint, 0)):
+                del self._store[fingerprint]
+                self._unknown_until.pop(fingerprint, None)
+                return None
 
             return cached_response
 
@@ -191,6 +223,7 @@ class InMemoryRevocationStatus:
                 if tbd_key:
                     del self._store[tbd_key]
                     del self._issuers_map[tbd_key]
+                    self._unknown_until.pop(tbd_key, None)
                 else:
                     first_key = list(self._store.keys())[0]
                     del self._store[first_key]
@@ -199,6 +232,10 @@ class InMemoryRevocationStatus:
             peer_fingerprint: str = _str_fingerprint_of(peer_certificate)
 
             self._store[peer_fingerprint] = ocsp_response
+            if ocsp_response.certificate_status == OCSPCertStatus.UNKNOWN:
+                self._unknown_until[peer_fingerprint] = time() + 3600
+            else:
+                self._unknown_until.pop(peer_fingerprint, None)
             self._issuers_map[peer_fingerprint] = issuer_certificate
             self._failure_count = 0
 
@@ -236,20 +273,6 @@ def verify(
 
     if cache is None:
         cache = InMemoryRevocationStatus()
-
-    # this feature, by default, is reserved for a reasonable usage.
-    if not strict:
-        if cache.failure_count >= 4:
-            return
-
-        mean_rate_sec = cache.rate()
-        cache_count = len(cache)
-
-        if cache_count >= 10 and mean_rate_sec <= 1.0:
-            cache.hold = True
-
-        if cache.hold:
-            return
 
     # some corporate environment
     # have invalid OCSP implementation
@@ -295,6 +318,20 @@ def verify(
 
             return
 
+        # Limit new downloads only after checking for a cached revocation.
+        if not strict:
+            if cache.failure_count >= 4:
+                return
+
+            mean_rate_sec = cache.rate()
+            cache_count = len(cache)
+
+            if cache_count >= 10 and mean_rate_sec <= 1.0:
+                cache.hold = True
+
+            if cache.hold:
+                return
+
         from ....sessions import Session
 
         with Session(resolver=resolver, happy_eyeballs=happy_eyeballs) as session:
@@ -329,14 +366,7 @@ def verify(
                             raw_intermediary_content = raw_intermediary_response.content
 
                             if raw_intermediary_content is not None:
-                                # binary DER
-                                if b"-----BEGIN CERTIFICATE-----" not in raw_intermediary_content:
-                                    issuer_certificate = Certificate(raw_intermediary_content)
-                                # b64 PEM
-                                elif b"-----BEGIN CERTIFICATE-----" in raw_intermediary_content:
-                                    issuer_certificate = Certificate(
-                                        ssl.PEM_cert_to_DER_cert(raw_intermediary_content.decode())
-                                    )
+                                issuer_certificate = _parse_issuer(raw_intermediary_content)
 
                 # Well! We're out of luck. No further should we go.
                 if issuer_certificate is None:
@@ -420,16 +450,13 @@ def verify(
                                 "because the OCSP response received has been tampered. "
                                 "You could be targeted by a MITM attack."
                             )
-                    except ValueError:  # Defensive: unsupported signature case
+                    except (ValueError, CryptoError):
                         if strict:
-                            warnings.warn(
-                                (
-                                    f"Unable to insure that the remote peer ({r.url}) has a currently valid certificate "
-                                    "via OCSP. You are seeing this warning due to enabling strict mode for OCSP / "
-                                    "Revocation check. Reason: The X509 OCSP response is signed using an unsupported algorithm."
-                                ),
-                                SecurityWarning,
-                            )
+                            warnings.warn(f"Unable to verify the response signature via OCSP for {r.url}.", SecurityWarning)
+                        return
+
+                if _response_expired(ocsp_resp.next_update, r.url, "OCSP", strict):
+                    return
 
                 cache.save(peer_certificate, issuer_certificate, ocsp_resp)
 
