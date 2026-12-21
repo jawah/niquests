@@ -12,6 +12,7 @@ import pickle
 import re
 from collections.abc import MutableMapping
 from http import cookiejar as cookielib
+from http.client import parse_headers
 from http.cookies import Morsel
 from io import StringIO
 from pathlib import Path
@@ -58,6 +59,7 @@ from niquests.sessions import Session
 from niquests.structures import CaseInsensitiveDict
 from niquests.utils import default_headers
 
+from .testserver.server import Server
 from .utils import override_environ
 
 # Requests to this URL should always fail with a connection timeout (nothing
@@ -75,17 +77,79 @@ class _StopSend(Exception):
 class TestRequests:
     digest_auth_algo = ("MD5", "SHA-256", "SHA-512")
 
-    def test_entry_points(self):
-        niquests.Session
-        niquests.Session().get
-        niquests.Session().head
-        niquests.get
-        niquests.head
-        niquests.put
-        niquests.patch
-        niquests.post
-        niquests.delete
-        niquests.options
+    @pytest.fixture(params=("get", "head", "options", "post", "put", "patch", "delete", "query"))
+    def entry_point(self, request):
+        method = request.param
+        kwargs = {"params": {"tag": ["a", "b"]}, "headers": {"X-Test": "forwarded"}}
+        if method == "post":
+            kwargs["data"] = b"\x00niquests\xff"
+        elif method in ("put", "patch", "query"):
+            kwargs["json"] = {"name": "café"}
+
+        def handler(sock):
+            sock.settimeout(5)
+            with sock.makefile("rb") as stream:
+                line = stream.readline()
+                headers = parse_headers(stream)
+                body = stream.read(int(headers.get("Content-Length", 0)))
+
+            if b" /target " in line:
+                status = b"200 OK"
+            else:
+                status = b"307 Temporary Redirect\r\nLocation: /target"
+            sock.sendall(b"HTTP/1.1 " + status + b"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            return line, headers, body
+
+        server = Server(handler, requests_to_handle=1 if method == "head" else 2)
+        return method, kwargs, server
+
+    def _check_entry_point(self, entry_point, response):
+        method, kwargs, server = entry_point
+        paths = ["/start?tag=a&tag=b"]
+        if method == "head":
+            assert response.status_code == 307
+            assert not response.history
+            assert response.next.method == "HEAD"
+            assert response.next.url == f"http://{server.host}:{server.port}/target"
+        else:
+            assert response.status_code == 200
+            assert [r.status_code for r in response.history] == [307]
+            paths.append("/target")
+
+        assert len(server.handler_results) == len(paths)
+        for (line, headers, body), path in zip(server.handler_results, paths):
+            assert line == f"{method.upper()} {path} HTTP/1.1\r\n".encode()
+            assert headers["X-Test"] == "forwarded"
+            if "json" in kwargs:
+                assert headers.get_content_type() == "application/json"
+                assert json.loads(body) == kwargs["json"]
+            else:
+                assert body == kwargs.get("data", b"")
+
+    @pytest.mark.parametrize("use_session", (False, True), ids=("api", "session"))
+    def test_entry_points(self, entry_point, use_session):
+        method, kwargs, server = entry_point
+        with server as (host, port):
+            url = f"http://{host}:{port}/start"
+            if use_session:
+                with niquests.Session() as s:
+                    r = getattr(s, method)(url, **kwargs)
+            else:
+                r = getattr(niquests, method)(url, **kwargs)
+        self._check_entry_point(entry_point, r)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("use_session", (False, True), ids=("api", "session"))
+    async def test_async_entry_points(self, entry_point, use_session):
+        method, kwargs, server = entry_point
+        with server as (host, port):
+            url = f"http://{host}:{port}/start"
+            if use_session:
+                async with niquests.AsyncSession() as s:
+                    r = await getattr(s, method)(url, **kwargs)
+            else:
+                r = await getattr(niquests, "a" + method)(url, **kwargs)
+        self._check_entry_point(entry_point, r)
 
     @pytest.mark.parametrize(
         "exception, url",
