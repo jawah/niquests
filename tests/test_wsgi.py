@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import json
+
 import pytest
 from flask import Flask, jsonify, request
 from flask import Response as FlaskResponse
 from niquests.packages.urllib3.contrib.webextensions.sse import ServerSentEvent
+from niquests.packages.urllib3.exceptions import MaxRetryError
 
-from niquests import RetryConfiguration, Session
+from niquests import RetryConfiguration, Session, TimeoutConfiguration
 
 app = Flask(__name__)
 
@@ -88,9 +91,11 @@ def home():
     return jsonify({"message": "home"})
 
 
-def test_wsgi_basic():
+@pytest.mark.parametrize("timeout", ((1, 2), (1, 2, 3), TimeoutConfiguration(total=3)))
+def test_wsgi_basic(timeout):
     with Session(app=app) as s:
-        resp = s.get("/hello?foo=bar")
+        assert "WSGIAdapter" in repr(s)
+        resp = s.get("/hello?foo=bar", timeout=timeout)
         assert resp.status_code == 200
         assert resp.json()["path"] == "/hello"
 
@@ -120,18 +125,101 @@ def test_wsgi_retries():
         assert resp.status_code == 503
 
 
+@pytest.mark.parametrize("raise_on_status", (True, False))
+def test_wsgi_retry_exhaustion(raise_on_status):
+    attempts = 0
+
+    def unavailable(environ, start_response):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError("temporary failure")
+        start_response("503 Service Unavailable", [])
+        return [b"unavailable"]
+
+    retries = RetryConfiguration(total=2, status_forcelist=(503,), raise_on_status=raise_on_status)
+    with Session(app=unavailable, retries=retries) as s:
+        if raise_on_status:
+            with pytest.raises(MaxRetryError, match="503"):
+                s.get("/")
+        else:
+            resp = s.get("/")
+            assert resp.status_code == 503
+            assert resp.content == b"unavailable"
+        assert attempts == 3
+
+
+def test_wsgi_text_upload():
+    with Session(app=app) as s:
+        payload = s.post("/echo", data="café").json()
+        assert payload["body"] == "café"
+        assert payload["headers"]["Content-Length"] == "5"
+
+
+@pytest.mark.parametrize("chunks", [(b"foo", b"", b"bar"), ("foo", "", "bar")])
+def test_wsgi_iterable_upload(chunks):
+    with Session(app=app) as s:
+        payload = s.post("/echo", data=iter(chunks)).json()
+        assert payload["body"] == "foobar"
+        assert payload["headers"]["Content-Length"] == "6"
+        assert "Transfer-Encoding" not in payload["headers"]
+
+
+def test_wsgi_iterable_input():
+    def echo_input(environ, start_response):
+        start_response("200 OK", [("Content-Type", environ["CONTENT_TYPE"])])
+        return [environ["wsgi.input"].read(int(environ["CONTENT_LENGTH"]))]
+
+    with Session(app=echo_input) as s:
+        body = iter((b"foo", b"", b"bar"))
+        resp = s.post("/", data=body, headers={"Content-Type": "application/octet-stream"})
+        assert resp.headers["Content-Type"] == "application/octet-stream"
+        assert resp.content == b"foobar"
+
+
 def test_wsgi_stream_response():
     with Session(app=app) as s:
         resp = s.post(
             "/echo",
-            data=b"foobar" * 32,
+            data="foobar" * 32,
             stream=True,
         )
         assert resp.status_code == 200
-        assert resp.json()["path"] == "/echo"
+        chunks = list(resp.iter_content(6))
+        assert all(0 < len(chunk) <= 6 for chunk in chunks)
+        payload = json.loads(b"".join(chunks))
+        assert payload["path"] == "/echo"
+        assert payload["body"] == "foobar" * 32
 
-        for chunk in resp.iter_content(6):
-            ...
+
+def test_wsgi_raw_stream():
+    def generate(environ, start_response):
+        start_response("200 OK", [])
+        yield b"one"
+        yield b""
+        yield b"two"
+        yield b"three"
+
+    with Session(app=generate) as s:
+        resp = s.get("/", stream=True)
+        assert resp.raw.read(4) == b"onet"
+        assert b"".join(resp.raw) == b"wothree"
+        resp.close()
+        assert resp.raw.read() == b""
+
+
+def test_wsgi_interrupted_stream():
+    def generate(environ, start_response):
+        start_response("200 OK", [])
+        yield b"first"
+        raise RuntimeError("stream interrupted")
+
+    with Session(app=generate) as s:
+        resp = s.get("/", stream=True)
+        chunks = resp.iter_content(5)
+        assert next(chunks) == b"first"
+        with pytest.raises(RuntimeError, match="stream interrupted"):
+            next(chunks)
 
 
 @pytest.mark.parametrize("stream", (True, False))
@@ -168,8 +256,6 @@ def test_wsgi_close_deferred_response():
 
 
 def test_wsgi_missing_start_response():
-    from niquests.packages.urllib3.exceptions import MaxRetryError
-
     def generate(environ, start_response):
         yield b"missing headers"
 
@@ -225,15 +311,15 @@ def test_wsgi_sse_line_endings(ending):
 def test_wsgi_sse_deferred_start_response():
     def events(environ, start_response):
         start_response("200 OK", [("Content-Type", "text/event-stream")])
-        yield b"data: first\r"
+        yield b"data: " + environ["wsgi.url_scheme"].encode() + b"\r"
         yield b"\n\r"
         yield b"\ndata: second\n\rdata: incomplete\n"
 
     with Session(app=events) as s:
-        resp = s.get("sse://default/events")
+        resp = s.get("psse://default/events")
         assert resp.status_code == 200
         assert resp.headers["Content-Type"] == "text/event-stream"
-        assert resp.extension.next_payload().data == "first"
+        assert resp.extension.next_payload().data == "http"
         assert resp.extension.next_payload().data == "second"
         assert resp.extension.next_payload() is None
 
@@ -263,8 +349,6 @@ def test_wsgi_sse_close():
 
 
 def test_wsgi_websocket_not_supported():
-    from niquests.packages.urllib3.exceptions import MaxRetryError
-
     with Session(app=app) as s:
         with pytest.raises(MaxRetryError) as exc_info:
             s.get("ws://default/ws-echo")

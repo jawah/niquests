@@ -9,7 +9,7 @@ from concurrent.futures import Future
 from ...._constant import DEFAULT_RETRIES
 from ....adapters import AsyncBaseAdapter, BaseAdapter
 from ....cookies import extract_cookies_to_jar
-from ....exceptions import ConnectTimeout, ReadTimeout
+from ....exceptions import ConnectionError, ConnectTimeout, ReadTimeout
 from ....models import AsyncResponse, PreparedRequest, Response
 from ....packages.urllib3._async.response import AsyncHTTPResponse as BaseHTTPResponse
 from ....packages.urllib3._collections import HTTPHeaderDict
@@ -22,7 +22,24 @@ from ....structures import CaseInsensitiveDict
 from ....utils import _swap_context
 
 if typing.TYPE_CHECKING:
-    from ....typing import ASGIApp, ASGIMessage, ProxyType, RetryType, TLSClientCertType, TLSVerifyType
+    from ....typing import ASGIApp, ASGIMessage, ASGIReceive, ProxyType, RetryType, TLSClientCertType, TLSVerifyType
+    from ._sse import ASGISSEExtension
+    from ._ws import ASGIWebSocketExtension
+
+
+@contextlib.asynccontextmanager
+async def _handshake(
+    extension: ASGISSEExtension | ASGIWebSocketExtension, timeout: int | float | None
+) -> typing.AsyncIterator[None]:
+    try:
+        async with asyncio_timeout(timeout):
+            yield
+    except asyncio.TimeoutError as exc:
+        await extension.close()
+        raise ConnectTimeout("Timed out waiting for the ASGI handshake") from exc
+    except asyncio.CancelledError:
+        await extension.close()
+        raise
 
 
 class _ASGIRawIO:
@@ -30,7 +47,7 @@ class _ASGIRawIO:
 
     def __init__(
         self,
-        response_queue: asyncio.Queue[ASGIMessage | None],
+        response_queue: asyncio.Queue[ASGIMessage | Exception | None],
         response_complete: asyncio.Event,
         timeout: float | None = None,
     ) -> None:
@@ -45,56 +62,43 @@ class _ASGIRawIO:
         self.extension: typing.Any = None
 
     async def read(self, amt: int | None = None, decode_content: bool = True) -> bytes:
-        if self._closed or self._finished:
-            return self._buffer.get(len(self._buffer))
-
-        if amt is None or amt < 0:
-            async for chunk in self._async_iter_chunks():
+        while not self._closed and not self._finished and (amt is None or amt < 0 or len(self._buffer) < amt):
+            chunk = await self._get_next_chunk()
+            if chunk:
                 self._buffer.put(chunk)
-            self._finished = True
-            return self._buffer.get(len(self._buffer))
-
-        while len(self._buffer) < amt and not self._finished:
-            chunk = await self._get_next_chunk()  # type: ignore[assignment]
-            if chunk is None:
-                self._finished = True
-                break
-            self._buffer.put(chunk)
 
         if len(self._buffer) == 0:
             return b""
 
+        if amt is None or amt < 0:
+            return self._buffer.get(len(self._buffer))
         return self._buffer.get(min(amt, len(self._buffer)))
 
-    async def _get_next_chunk(self) -> bytes | None:
+    async def _get_next_chunk(self) -> bytes:
         try:
             async with asyncio_timeout(self._timeout):
                 message = await self._response_queue.get()
-            if message is None:
-                return None
-            if message["type"] == "http.response.body":
-                return message.get("body", b"")
-            return None
         except asyncio.TimeoutError:
             await self._cancel_task()
             raise ReadTimeout("Read timed out while streaming ASGI response")
         except asyncio.CancelledError:
-            return None
+            if not self._response_complete.is_set():
+                await self._cancel_task()
+            raise
+
+        if message is None or isinstance(message, Exception):
+            self._finished = True
+            raise ConnectionError("ASGI app exited before completing the response body") from message
+
+        # The app can continue doing background work after sending the final bytes.
+        self._finished = not message.get("more_body", False)
+        return message.get("body", b"")
 
     async def _async_iter_chunks(self) -> typing.AsyncGenerator[bytes]:
-        while True:
-            try:
-                async with asyncio_timeout(self._timeout):
-                    message = await self._response_queue.get()
-            except asyncio.TimeoutError:
-                await self._cancel_task()
-                raise ReadTimeout("Read timed out while streaming ASGI response")
-            if message is None:
-                break
-            if message["type"] == "http.response.body":
-                chunk = message.get("body", b"")
-                if chunk:
-                    yield chunk
+        while not self._closed and not self._finished:
+            chunk = await self._get_next_chunk()
+            if chunk:
+                yield chunk
 
     async def _cancel_task(self) -> None:
         if self._task is not None and not self._task.done():
@@ -191,6 +195,9 @@ class AsyncServerGatewayInterface(AsyncBaseAdapter):
         while True:
             try:
                 response = await self._do_send(request, stream, timeout)
+            except asyncio.CancelledError:
+                # Cancellation is also an Exception on Python 3.7. Never retry it.
+                raise
             except Exception as err:
                 try:
                     retries = retries.increment(method, request.url, error=err)
@@ -226,14 +233,15 @@ class AsyncServerGatewayInterface(AsyncBaseAdapter):
 
             return response
 
-    async def _do_send_ws(self, request: PreparedRequest) -> AsyncResponse:
+    async def _do_send_ws(self, request: PreparedRequest, timeout: int | float | None) -> AsyncResponse:
         """Handle WebSocket requests via the ASGI websocket protocol."""
         from ._ws import ASGIWebSocketExtension
 
         scope = self._create_ws_scope(request)
 
         ext = ASGIWebSocketExtension()
-        await ext.start(self.app, scope)
+        async with _handshake(ext, timeout):
+            await ext.start(self.app, scope)
 
         response = Response()
         response.status_code = 101
@@ -269,15 +277,14 @@ class AsyncServerGatewayInterface(AsyncBaseAdapter):
         original_url = request.url
         request.url = request.url.replace(f"{parsed.scheme}://", f"{http_scheme}://", 1)  # type: ignore[union-attr,str-bytes-safe]
 
-        scope = self._create_scope(request)
-        request.url = original_url
-
-        body = request.body or b""
-        if isinstance(body, str):
-            body = body.encode("utf-8")
+        try:
+            scope, receive, response_complete = self._prepare_request(request)
+        finally:
+            request.url = original_url
 
         ext = ASGISSEExtension()
-        start_message = await ext.start(self.app, scope, body)  # type: ignore[arg-type]
+        async with _handshake(ext, timeout):
+            start_message = await ext.start(self.app, scope, receive, response_complete)
 
         status_code = start_message["status"]
         response_headers = start_message.get("headers", [])
@@ -313,48 +320,13 @@ class AsyncServerGatewayInterface(AsyncBaseAdapter):
         parsed = urlparse(request.url)
 
         if parsed.scheme in ("ws", "wss"):
-            return await self._do_send_ws(request)
+            return await self._do_send_ws(request, timeout)
 
         if parsed.scheme in ("sse", "psse"):
             return await self._do_send_sse(request, timeout)
 
-        scope = self._create_scope(request)
-
-        body = request.body or b""
-        body_iter: typing.AsyncIterator[bytes] | typing.AsyncIterator[str] | None = None
-
-        # Check if body is an async iterable
-        if hasattr(body, "__aiter__"):
-            body_iter = body.__aiter__()
-            body = b""  # Will be streamed
-        elif isinstance(body, str):
-            body = body.encode("utf-8")
-
-        request_complete = False
-        response_complete = asyncio.Event()
-        response_queue: asyncio.Queue[ASGIMessage | None] = asyncio.Queue()
-        app_exception: Exception | None = None
-
-        async def receive() -> ASGIMessage:
-            nonlocal request_complete
-            if request_complete:
-                await response_complete.wait()
-                return {"type": "http.disconnect"}
-
-            if body_iter is not None:
-                # Stream chunks from async iterable
-                try:
-                    chunk = await body_iter.__anext__()
-                    if isinstance(chunk, str):
-                        chunk = chunk.encode("utf-8")
-                    return {"type": "http.request", "body": chunk, "more_body": True}
-                except StopAsyncIteration:
-                    request_complete = True
-                    return {"type": "http.request", "body": b"", "more_body": False}
-            else:
-                # Single body chunk
-                request_complete = True
-                return {"type": "http.request", "body": body, "more_body": False}
+        scope, receive, response_complete = self._prepare_request(request)
+        response_queue: asyncio.Queue[ASGIMessage | Exception | None] = asyncio.Queue()
 
         async def send_func(message: ASGIMessage) -> None:
             await response_queue.put(message)
@@ -362,30 +334,25 @@ class AsyncServerGatewayInterface(AsyncBaseAdapter):
                 response_complete.set()
 
         async def run_app() -> None:
-            nonlocal app_exception
+            error = None
             try:
                 await self.app(scope, receive, send_func)
             except Exception as ex:
-                app_exception = ex
+                if self.raise_app_exceptions:
+                    error = ex
             finally:
-                await response_queue.put(None)
+                response_queue.put_nowait(error)
 
         if stream:
-            return await self._stream_response(
-                request, response_queue, response_complete, run_app, lambda: app_exception, timeout
-            )
-        else:
-            return await self._buffered_response(
-                request, response_queue, response_complete, run_app, lambda: app_exception, timeout
-            )
+            return await self._stream_response(request, response_queue, response_complete, run_app, timeout)
+        return await self._buffered_response(request, response_queue, response_complete, run_app, timeout)
 
     async def _stream_response(
         self,
         request: PreparedRequest,
-        response_queue: asyncio.Queue[ASGIMessage | None],
+        response_queue: asyncio.Queue[ASGIMessage | Exception | None],
         response_complete: asyncio.Event,
         run_app: typing.Callable[[], typing.Awaitable[None]],
-        get_exception: typing.Callable[[], Exception | None],
         timeout: float | None,
     ) -> AsyncResponse:
         status_code: int | None = None
@@ -398,8 +365,8 @@ class AsyncServerGatewayInterface(AsyncBaseAdapter):
             async with asyncio_timeout(timeout):
                 while True:
                     message = await response_queue.get()
-                    if message is None:
-                        break
+                    if message is None or isinstance(message, Exception):
+                        raise ConnectionError("ASGI app closed before sending response headers") from message
                     if message["type"] == "http.response.start":
                         status_code = message["status"]
                         response_headers = message.get("headers", [])
@@ -431,7 +398,7 @@ class AsyncServerGatewayInterface(AsyncBaseAdapter):
                 await task
             raise ConnectTimeout("Timed out waiting for ASGI response headers")
 
-        except Exception:
+        except (asyncio.CancelledError, Exception):
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
@@ -440,10 +407,9 @@ class AsyncServerGatewayInterface(AsyncBaseAdapter):
     async def _buffered_response(
         self,
         request: PreparedRequest,
-        response_queue: asyncio.Queue[ASGIMessage | None],
+        response_queue: asyncio.Queue[ASGIMessage | Exception | None],
         response_complete: asyncio.Event,
         run_app: typing.Callable[[], typing.Awaitable[None]],
-        get_exception: typing.Callable[[], Exception | None],
         timeout: float | None,
     ) -> AsyncResponse:
         status_code: int | None = None
@@ -456,7 +422,7 @@ class AsyncServerGatewayInterface(AsyncBaseAdapter):
             async with asyncio_timeout(timeout):
                 while True:
                     message = await response_queue.get()
-                    if message is None:
+                    if message is None or isinstance(message, Exception):
                         break
                     if message["type"] == "http.response.start":
                         status_code = message["status"]
@@ -474,14 +440,14 @@ class AsyncServerGatewayInterface(AsyncBaseAdapter):
                 await task
             raise ReadTimeout("Timed out reading ASGI response body")
 
-        except Exception:
+        except (asyncio.CancelledError, Exception):
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
             raise
 
-        if self.raise_app_exceptions and get_exception() is not None:
-            raise get_exception()  # type: ignore
+        if isinstance(message, Exception):
+            raise message
 
         headers_dict = HTTPHeaderDict((k.decode("latin-1"), v.decode("latin-1")) for k, v in response_headers)
 
@@ -500,7 +466,49 @@ class AsyncServerGatewayInterface(AsyncBaseAdapter):
 
         return response  # type: ignore[return-value]
 
-    def _create_scope(self, request: PreparedRequest) -> dict:
+    def _prepare_request(self, request: PreparedRequest) -> tuple[dict, ASGIReceive, asyncio.Event]:
+        """Build the HTTP scope and deliver the request body as the app reads it."""
+        body = request.body or b""
+        if isinstance(body, str):
+            body = body.encode("utf-8")
+        elif isinstance(body, bytearray):
+            body = bytes(body)
+
+        body_iter: typing.AsyncIterator[bytes | str] | typing.Iterator[bytes | str] | None = None
+        if hasattr(body, "__aiter__"):
+            body_iter = body.__aiter__()
+        elif not isinstance(body, bytes):
+            body_iter = iter(typing.cast("typing.Iterable[bytes | str]", body))
+
+        request_complete = False
+        response_complete = asyncio.Event()
+
+        async def receive() -> ASGIMessage:
+            nonlocal request_complete
+            if request_complete:
+                await response_complete.wait()
+                return {"type": "http.disconnect"}
+
+            if body_iter is not None:
+                try:
+                    if hasattr(body_iter, "__anext__"):
+                        chunk = await body_iter.__anext__()
+                    else:
+                        chunk = next(body_iter)
+                except (StopIteration, StopAsyncIteration):
+                    request_complete = True
+                    return {"type": "http.request", "body": b"", "more_body": False}
+                if isinstance(chunk, str):
+                    chunk = chunk.encode("utf-8")
+                return {"type": "http.request", "body": chunk, "more_body": True}
+
+            request_complete = True
+            return {"type": "http.request", "body": body, "more_body": False}
+
+        length = len(body) if isinstance(body, bytes) else None
+        return self._create_scope(request, length), receive, response_complete
+
+    def _create_scope(self, request: PreparedRequest, body_length: int | None) -> dict:
         from urllib.parse import unquote, urlparse
 
         parsed = urlparse(request.url)
@@ -508,6 +516,8 @@ class AsyncServerGatewayInterface(AsyncBaseAdapter):
         if request.headers:
             for key, value in request.headers.items():
                 key = key if isinstance(key, str) else key.decode("latin-1")
+                if key.lower() == "content-length" and body_length is not None:
+                    value = str(body_length)
                 headers.append(
                     (
                         key.lower().encode("latin-1"),
@@ -706,7 +716,7 @@ class ThreadAsyncServerGatewayInterface(BaseAdapter):
         with contextlib.suppress(asyncio.CancelledError):
             await lifespan_task
 
-    def _do_send_ws(self, request: PreparedRequest) -> Response:
+    def _do_send_ws(self, request: PreparedRequest, timeout: int | float | None) -> Response:
         """Handle WebSocket requests synchronously via the background loop."""
         from .._ws import ThreadASGIWebSocketExtension
 
@@ -716,7 +726,7 @@ class ThreadAsyncServerGatewayInterface(BaseAdapter):
 
         async def run_ws() -> None:
             try:
-                result = await self._async_adapter._do_send_ws(request)  # type: ignore[union-attr]
+                result = await self._async_adapter._do_send_ws(request, timeout)  # type: ignore[union-attr]
                 _swap_context(result)
 
                 # Wrap the async WS extension in a sync wrapper
@@ -781,7 +791,7 @@ class ThreadAsyncServerGatewayInterface(BaseAdapter):
         parsed = urlparse(request.url)
 
         if parsed.scheme in ("ws", "wss"):
-            return self._do_send_ws(request)
+            return self._do_send_ws(request, timeout)
 
         if parsed.scheme in ("sse", "psse"):
             return self._do_send_sse(request, timeout)

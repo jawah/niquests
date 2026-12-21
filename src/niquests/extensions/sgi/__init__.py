@@ -286,13 +286,9 @@ class WebServerGatewayInterface(BaseAdapter):
 
         if isinstance(body, str):
             body = body.encode("utf-8")
-        elif isinstance(body, typing.Iterable) and not isinstance(body, (str, bytes, bytearray, tuple)):
-            tmp = b""
-
-            for chunk in body:
-                tmp += chunk  # type: ignore[operator]
-
-            body = tmp
+        elif not isinstance(body, (bytes, bytearray)):
+            chunks = typing.cast("typing.Iterable[bytes | str]", body)
+            body = b"".join(chunk.encode("utf-8") if isinstance(chunk, str) else chunk for chunk in chunks)
 
         environ = {
             "REQUEST_METHOD": request.method,
@@ -318,9 +314,8 @@ class WebServerGatewayInterface(BaseAdapter):
                 key_upper = key.upper().replace("-", "_")
                 if key_upper == "CONTENT_TYPE":
                     environ["CONTENT_TYPE"] = value
-                elif key_upper == "CONTENT_LENGTH":
-                    environ["CONTENT_LENGTH"] = value
-                else:
+                # wsgi.input already contains the decoded bytes with a known length.
+                elif key_upper not in ("CONTENT_LENGTH", "TRANSFER_ENCODING"):
                     environ[f"HTTP_{key_upper}"] = value
 
         return environ
