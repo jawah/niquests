@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import os.path
+import re
 import socket  # noqa: F401
 import sys
 import time
@@ -148,6 +149,14 @@ except ImportError:
 
 
 _TLS_SCHEMES = frozenset(("https", "sse", "wss"))
+
+
+def _split_client_pem(pem: str) -> tuple[str, str]:
+    """Extract the private key without disturbing the order of the certificate chain."""
+    key = re.search(r"-----BEGIN ((?:[A-Z0-9]+ )*PRIVATE KEY)-----.*?-----END \1-----", pem, re.DOTALL)
+    if key is None:
+        raise SSLError("The client certificate PEM does not contain a private key.")
+    return pem[: key.start()] + pem[key.end() :], key.group()
 
 
 class BaseAdapter:
@@ -621,6 +630,9 @@ class HTTPAdapter(BaseAdapter):
 
             setattr(conn, "_niquests_verify", verify)
         if cert:
+            if isinstance(cert, str) and "-----BEGIN CERTIFICATE-----" in cert:
+                cert = _split_client_pem(cert)
+
             if not isinstance(cert, str):
                 if "-----BEGIN CERTIFICATE-----" in cert[0]:
                     if conn.cert_data != cert[0] or conn.key_data != cert[1]:
@@ -644,10 +656,7 @@ class HTTPAdapter(BaseAdapter):
                         conn.key_password = None
                         need_reboot_conn = True
             else:
-                if "-----BEGIN CERTIFICATE-----" in cert:
-                    conn.cert_data = cert
-                else:
-                    conn.cert_file = cert
+                conn.cert_file = cert
                 conn.key_file = None
                 conn.key_password = None
             if conn.cert_file and not os.path.exists(conn.cert_file):
@@ -1682,6 +1691,9 @@ class AsyncHTTPAdapter(AsyncBaseAdapter):
             setattr(conn, "_niquests_verify", verify)
 
         if cert:
+            if isinstance(cert, str) and "-----BEGIN CERTIFICATE-----" in cert:
+                cert = _split_client_pem(cert)
+
             if not isinstance(cert, str):
                 if "-----BEGIN CERTIFICATE-----" in cert[0]:
                     if conn.cert_data != cert[0] or conn.key_data != cert[1]:
@@ -1705,10 +1717,7 @@ class AsyncHTTPAdapter(AsyncBaseAdapter):
                         conn.key_password = None
                         need_reboot_conn = True
             else:
-                if "-----BEGIN CERTIFICATE-----" in cert:
-                    conn.cert_data = cert
-                else:
-                    conn.cert_file = cert
+                conn.cert_file = cert
                 conn.key_file = None
                 conn.key_password = None
             if conn.cert_file and not os.path.exists(conn.cert_file):

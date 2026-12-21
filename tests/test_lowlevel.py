@@ -4,6 +4,7 @@ import hashlib
 import io
 import sys
 import threading
+from contextlib import nullcontext
 from http.client import parse_headers
 from json import JSONDecodeError
 from urllib.request import parse_http_list, parse_keqv_list
@@ -836,3 +837,255 @@ async def test_async_json_utf8_replacement(content_type):
             async with await s.get(f"http://{host}:{port}/", stream=True) as r:
                 assert await r.json() == {"value": "\ufffd"}
                 assert await r.text == '{"value":"\ufffd"}'
+
+
+@pytest.fixture(scope="module")
+def tls_server(tmp_path_factory):
+    import ssl
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from types import SimpleNamespace
+
+    import trustme
+    from cryptography.hazmat.primitives import serialization
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):
+            peer = self.connection.getpeercert(binary_form=True)
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.send_header("X-TLS-Version", self.connection.version())
+            self.send_header("X-Cipher", self.connection.cipher()[0])
+            if peer:
+                self.send_header("X-Client-Cert", hashlib.sha256(peer).hexdigest())
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+    directory = tmp_path_factory.mktemp("tls")
+    ca = trustme.CA()
+    server = ca.issue_cert("127.0.0.1", "tls.local")
+    client = ca.create_child_ca().issue_cert("client.local")
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server.configure_cert(context)
+    ca.configure_trust(context)
+    context.verify_mode = ssl.CERT_OPTIONAL
+
+    ca.cert_pem.write_to_path(directory / "ca.pem")
+    cert = b"".join(pem.bytes() for pem in client.cert_chain_pems)
+    key = client.private_key_pem.bytes()
+    encrypted = serialization.load_pem_private_key(key, password=None).private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.BestAvailableEncryption(b"secret")
+    )
+    (directory / "client.pem").write_bytes(cert)
+    (directory / "client.key").write_bytes(key)
+    (directory / "encrypted.key").write_bytes(encrypted)
+    (directory / "combined.pem").write_bytes(cert + key)
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as httpd:
+        httpd.socket = context.wrap_socket(httpd.socket, server_side=True)
+        worker = threading.Thread(target=httpd.serve_forever)
+        worker.start()
+        try:
+            yield SimpleNamespace(
+                url=f"https://127.0.0.1:{httpd.server_port}/",
+                directory=directory,
+                ca=str(directory / "ca.pem"),
+                pem=ca.cert_pem.bytes(),
+                der=ssl.PEM_cert_to_DER_cert(server.cert_chain_pems[0].bytes().decode()),
+                fingerprint=hashlib.sha256(ssl.PEM_cert_to_DER_cert(client.cert_chain_pems[0].bytes().decode())).hexdigest(),
+            )
+        finally:
+            httpd.shutdown()
+            worker.join()
+
+
+@pytest.fixture(params=["text", "bytes", "sha1", "sha256"])
+def server_trust(tls_server, request):
+    if request.param == "text":
+        return tls_server.pem.decode()
+    if request.param == "bytes":
+        return tls_server.pem
+    return request.param + "_" + hashlib.new(request.param, tls_server.der).hexdigest()
+
+
+def test_tls_server_trust(tls_server, server_trust):
+    with niquests.Session(verify=server_trust, timeout=5) as session:
+        assert session.get(tls_server.url).content == b"ok"
+
+
+@pytest.mark.asyncio
+async def test_async_tls_server_trust(tls_server, server_trust):
+    async with niquests.AsyncSession(verify=server_trust, timeout=5) as session:
+        assert (await session.get(tls_server.url)).content == b"ok"
+
+
+def test_tls_untrusted(tls_server, tmp_path):
+    with niquests.Session(timeout=5) as session:
+        with pytest.raises(niquests.exceptions.SSLError):
+            session.get(tls_server.url, verify=str(tmp_path))
+        assert session.get(tls_server.url, verify=tls_server.ca).content == b"ok"
+        with pytest.raises(niquests.exceptions.SSLError, match="ingerprint"):
+            session.get(tls_server.url, verify="sha256_" + "0" * 64)
+
+
+@pytest.mark.asyncio
+async def test_async_tls_untrusted(tls_server, tmp_path):
+    async with niquests.AsyncSession(timeout=5) as session:
+        with pytest.raises(niquests.exceptions.SSLError):
+            await session.get(tls_server.url, verify=str(tmp_path))
+        assert (await session.get(tls_server.url, verify=tls_server.ca)).content == b"ok"
+        with pytest.raises(niquests.exceptions.SSLError, match="ingerprint"):
+            await session.get(tls_server.url, verify="sha256_" + "0" * 64)
+        with pytest.raises(OSError, match="TLS certificate file"):
+            await session.get(tls_server.url, cert=str(tmp_path / "missing.pem"))
+        with pytest.raises(OSError, match="TLS key file"):
+            await session.get(tls_server.url, cert=(tls_server.ca, str(tmp_path / "missing.key")))
+
+
+@pytest.fixture(params=["file", "files", "encrypted", "pem", "encrypted_pem", "combined_pem", "key_first"])
+def client_cert(tls_server, request):
+    cert = tls_server.directory / "client.pem"
+    key = tls_server.directory / "client.key"
+    encrypted = tls_server.directory / "encrypted.key"
+    combined = tls_server.directory / "combined.pem"
+    if request.param == "file":
+        return str(combined)
+    if request.param == "files":
+        return str(cert), str(key)
+    if request.param == "encrypted":
+        return str(cert), str(encrypted), "secret"
+    if request.param == "pem":
+        return cert.read_text(), key.read_text()
+    if request.param == "encrypted_pem":
+        return cert.read_text(), encrypted.read_text(), "secret"
+    if request.param == "key_first":
+        return key.read_text() + cert.read_text()
+    return combined.read_text()
+
+
+def test_tls_client_certificate(tls_server, client_cert):
+    with niquests.Session(verify=tls_server.ca, timeout=5) as session:
+        r = session.get(tls_server.url, cert=client_cert)
+        assert r.headers.get("X-Client-Cert") == tls_server.fingerprint
+
+
+@pytest.mark.asyncio
+async def test_async_tls_client_certificate(tls_server, client_cert):
+    async with niquests.AsyncSession(verify=tls_server.ca, timeout=5) as session:
+        r = await session.get(tls_server.url, cert=client_cert)
+        assert r.headers.get("X-Client-Cert") == tls_server.fingerprint
+
+
+@pytest.fixture
+def tls_backend_warning():
+    if niquests.utils._supports_ssl_backend():
+        return nullcontext()
+    return pytest.warns(UserWarning, match="TLSConfiguration.backend")
+
+
+def test_tls_missing_private_key(tls_server):
+    with niquests.Session(verify=tls_server.ca, timeout=5) as session:
+        with pytest.raises(niquests.exceptions.SSLError, match="private key"):
+            session.get(tls_server.url, cert=(tls_server.directory / "client.pem").read_text())
+
+
+@pytest.fixture(params=[False, "tls.local", "wrong.local"])
+def tls_config(request):
+    import ssl
+
+    return niquests.TLSConfiguration(
+        backend="ssl",
+        min_version=ssl.TLSVersion.TLSv1_2,
+        max_version=ssl.TLSVersion.TLSv1_2,
+        ciphers="ECDHE+AESGCM",
+        assert_hostname=request.param,
+    )
+
+
+def test_tls_configuration(tls_server, tls_config, tls_backend_warning):
+    with tls_backend_warning, niquests.Session(verify=tls_server.ca, tls_configuration=tls_config, timeout=5) as session:
+        if tls_config.assert_hostname == "wrong.local":
+            with pytest.raises(niquests.exceptions.SSLError):
+                session.get(tls_server.url)
+            return
+        r = session.get(tls_server.url)
+        assert r.headers["X-TLS-Version"] == "TLSv1.2"
+        assert "GCM" in r.headers["X-Cipher"]
+
+
+@pytest.mark.asyncio
+async def test_async_tls_configuration(tls_server, tls_config, tls_backend_warning):
+    with tls_backend_warning:
+        session = niquests.AsyncSession(verify=tls_server.ca, tls_configuration=tls_config, timeout=5)
+    async with session:
+        if tls_config.assert_hostname == "wrong.local":
+            with pytest.raises(niquests.exceptions.SSLError):
+                await session.get(tls_server.url)
+            return
+        r = await session.get(tls_server.url)
+        assert r.headers["X-TLS-Version"] == "TLSv1.2"
+        assert "GCM" in r.headers["X-Cipher"]
+
+
+def test_tls_busy_pool(tls_server):
+    pin = "sha256_" + hashlib.sha256(tls_server.der).hexdigest()
+    with niquests.Session(verify=tls_server.ca, timeout=5) as session:
+        with session.get(tls_server.url, stream=True) as first:
+            with pytest.warns(UserWarning, match="TLS verification changed"):
+                assert session.get(tls_server.url, verify=pin).content == b"ok"
+            assert first.content == b"ok"
+
+
+@pytest.mark.asyncio
+async def test_async_tls_busy_pool(tls_server):
+    pin = "sha256_" + hashlib.sha256(tls_server.der).hexdigest()
+    async with niquests.AsyncSession(verify=tls_server.ca, timeout=5) as session:
+        async with await session.get(tls_server.url, stream=True) as first:
+            with pytest.warns(UserWarning, match="TLS verification changed"):
+                assert (await session.get(tls_server.url, verify=pin)).content == b"ok"
+            assert await first.content == b"ok"
+
+
+@pytest.fixture(params=["pin", "ca", "pem"])
+def trust_change(tls_server, request):
+    if request.param == "pin":
+        return "sha256_" + hashlib.sha256(tls_server.der).hexdigest(), "sha256_" + "0" * 64
+    return (tls_server.ca if request.param == "ca" else tls_server.pem.decode()), True
+
+
+@pytest.mark.xfail(strict=True, raises=pytest.fail.Exception, reason="The reused connection ignores the new trust requirement")
+def test_tls_trust_change(tls_server, trust_change):
+    first, second = trust_change
+    with niquests.Session(timeout=5) as session:
+        assert session.get(tls_server.url, verify=first).status_code == 200
+        with pytest.raises(niquests.exceptions.SSLError):
+            session.get(tls_server.url, verify=second)
+
+
+@pytest.mark.asyncio
+@pytest.mark.xfail(strict=True, raises=pytest.fail.Exception, reason="The reused connection ignores the new trust requirement")
+async def test_async_tls_trust_change(tls_server, trust_change):
+    first, second = trust_change
+    async with niquests.AsyncSession(timeout=5) as session:
+        assert (await session.get(tls_server.url, verify=first)).status_code == 200
+        with pytest.raises(niquests.exceptions.SSLError):
+            await session.get(tls_server.url, verify=second)
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="The next request reuses the previous client certificate")
+def test_tls_client_certificate_is_per_request(tls_server):
+    cert = str(tls_server.directory / "combined.pem")
+    with niquests.Session(verify=tls_server.ca, timeout=5) as session:
+        first = session.get(tls_server.url, cert=cert)
+        assert first.headers.get("X-Client-Cert") == tls_server.fingerprint
+        assert "X-Client-Cert" not in session.get(tls_server.url).headers
+
+
+@pytest.mark.asyncio
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="The next request reuses the previous client certificate")
+async def test_async_tls_client_certificate_is_per_request(tls_server):
+    cert = str(tls_server.directory / "combined.pem")
+    async with niquests.AsyncSession(verify=tls_server.ca, timeout=5) as session:
+        first = await session.get(tls_server.url, cert=cert)
+        assert first.headers.get("X-Client-Cert") == tls_server.fingerprint
+        assert "X-Client-Cert" not in (await session.get(tls_server.url)).headers
