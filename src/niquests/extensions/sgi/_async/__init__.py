@@ -95,6 +95,9 @@ class _ASGIRawIO:
         return message.get("body", b"")
 
     async def _async_iter_chunks(self) -> typing.AsyncGenerator[bytes]:
+        if not self._closed and len(self._buffer):
+            yield self._buffer.get(len(self._buffer))
+
         while not self._closed and not self._finished:
             chunk = await self._get_next_chunk()
             if chunk:
@@ -609,12 +612,9 @@ class ThreadAsyncServerGatewayInterface(BaseAdapter):
         self._async_adapter: AsyncServerGatewayInterface | None = None
         self._loop: typing.Any = None  # asyncio.AbstractEventLoop
         self._thread: threading.Thread | None = None
-        self._started = threading.Event()
-        self._lifespan_task: asyncio.Task | None = None
-        self._lifespan_receive_queue: asyncio.Queue[ASGIMessage] | None = None
+        self._shutdown: asyncio.Event | None = None
         self._lifespan_startup_complete = threading.Event()
         self._lifespan_startup_failed: Exception | None = None
-        self._lifespan_state: dict[str, typing.Any] = {}
         self._startup_lock: threading.Lock = threading.Lock()
 
     def __repr__(self) -> str:
@@ -626,48 +626,35 @@ class ThreadAsyncServerGatewayInterface(BaseAdapter):
             if self._thread is not None and self._thread.is_alive():
                 return
 
-            import asyncio
-
-            def run_loop() -> None:
-                self._loop = asyncio.new_event_loop()
-                asyncio.set_event_loop(self._loop)
-                self._lifespan_receive_queue = asyncio.Queue()
-                self._async_adapter = AsyncServerGatewayInterface(
-                    self.app,
-                    raise_app_exceptions=self.raise_app_exceptions,
-                    max_retries=self.max_retries,
-                    lifespan_state=self._lifespan_state,
-                )
-                # Start lifespan handler
-                self._lifespan_task = self._loop.create_task(self._handle_lifespan())
-                self._started.set()
-                self._loop.run_forever()
-
-            self._thread = threading.Thread(target=run_loop, daemon=True)
+            self._thread = threading.Thread(target=lambda: asyncio.run(self._handle_lifespan()), daemon=True)
             self._thread.start()
-            self._started.wait()
             self._lifespan_startup_complete.wait()
 
             if self._lifespan_startup_failed is not None:
                 raise self._lifespan_startup_failed
 
     async def _handle_lifespan(self) -> None:
-        """Handle ASGI lifespan protocol."""
+        """Keep the worker loop alive from ASGI startup through shutdown."""
+        self._loop = asyncio.get_running_loop()
+        self._shutdown = asyncio.Event()
+        lifespan_state: dict[str, typing.Any] = {}
+        self._async_adapter = AsyncServerGatewayInterface(
+            self.app,
+            raise_app_exceptions=self.raise_app_exceptions,
+            max_retries=self.max_retries,
+            lifespan_state=lifespan_state,
+        )
         scope = {
             "type": "lifespan",
             "asgi": {"version": "3.0"},
-            "state": self._lifespan_state,
+            "state": lifespan_state,
         }
 
         startup_complete = asyncio.Event()
         shutdown_complete = asyncio.Event()
         startup_failed: list[Exception] = []
 
-        # Keep local reference to avoid race condition during shutdown
-        receive_queue = self._lifespan_receive_queue
-
-        async def receive() -> ASGIMessage:
-            return await receive_queue.get()  # type: ignore[union-attr]
+        receive_queue: asyncio.Queue[ASGIMessage] = asyncio.Queue()
 
         async def send(message: ASGIMessage) -> None:
             if message["type"] == "lifespan.startup.complete":
@@ -684,37 +671,25 @@ class ThreadAsyncServerGatewayInterface(BaseAdapter):
             # Apps without lifespan support may return or raise. Only an explicit
             # lifespan.startup.failed message signals a startup failure.
             with contextlib.suppress(Exception):
-                await self.app(scope, receive, send)
+                await self.app(scope, receive_queue.get, send)
             startup_complete.set()
 
         lifespan_task = asyncio.create_task(run_lifespan())
 
         # Send startup event
-        await receive_queue.put({"type": "lifespan.startup"})  # type: ignore[union-attr]
+        await receive_queue.put({"type": "lifespan.startup"})
         await startup_complete.wait()
 
         if startup_failed:
             self._lifespan_startup_failed = startup_failed[0]
         self._lifespan_startup_complete.set()
-        if lifespan_task.done():
-            return
 
-        # Wait for shutdown signal (loop.stop() will cancel this)
-        try:
-            await asyncio.Future()  # Wait forever until canceled
-        except (asyncio.CancelledError, GeneratorExit):
-            pass
-
-        # Send shutdown event - must happen before loop stops
-        if receive_queue is not None:
-            try:
-                await receive_queue.put({"type": "lifespan.shutdown"})
+        # Apps without lifespan support still need the loop to serve requests.
+        await self._shutdown.wait()
+        if not lifespan_task.done():
+            await receive_queue.put({"type": "lifespan.shutdown"})
+            with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(shutdown_complete.wait(), timeout=5.0)
-            except (asyncio.TimeoutError, asyncio.CancelledError, RuntimeError):
-                pass
-        lifespan_task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await lifespan_task
 
     def _do_send_ws(self, request: PreparedRequest, timeout: int | float | None) -> Response:
         """Handle WebSocket requests synchronously via the background loop."""
@@ -827,33 +802,19 @@ class ThreadAsyncServerGatewayInterface(BaseAdapter):
 
     def close(self) -> None:
         """Clean up adapter resources."""
-        if self._loop is not None and self._lifespan_task is not None:
-            # Signal shutdown and wait for it to complete
-            shutdown_done = threading.Event()
+        with self._startup_lock:
+            if self._thread is None or self._shutdown is None:
+                return
 
-            async def do_shutdown() -> None:
-                if self._lifespan_task is not None:
-                    self._lifespan_task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await self._lifespan_task
-                shutdown_done.set()
-
-            self._loop.call_soon_threadsafe(lambda: self._loop.create_task(do_shutdown()))
-            shutdown_done.wait(timeout=6.0)
-
-        if self._loop is not None:
-            self._loop.call_soon_threadsafe(self._loop.stop)
-        if self._thread is not None:
-            self._thread.join(timeout=5.0)
+            # asyncio.run() cancels pending tasks and closes the loop on its own thread.
+            self._loop.call_soon_threadsafe(self._shutdown.set)
+            self._thread.join(timeout=6.0)
             self._thread = None
-        # Clear resources only after thread has stopped
-        self._loop = None
-        self._async_adapter = None
-        self._lifespan_task = None
-        self._lifespan_receive_queue = None
-        self._started.clear()
-        self._lifespan_startup_complete.clear()
-        self._lifespan_startup_failed = None
+            self._loop = None
+            self._async_adapter = None
+            self._shutdown = None
+            self._lifespan_startup_complete.clear()
+            self._lifespan_startup_failed = None
 
 
 __all__ = ("AsyncServerGatewayInterface", "ThreadAsyncServerGatewayInterface")

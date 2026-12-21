@@ -269,6 +269,21 @@ async def test_asgi_raw_stream():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("chunks", [(b"hello",), (b"hello", b" world")])
+async def test_asgi_raw_iteration_after_read(chunks):
+    async def stream(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200})
+        for i, chunk in enumerate(chunks):
+            await send({"type": "http.response.body", "body": chunk, "more_body": i + 1 < len(chunks)})
+
+    async with AsyncSession(app=stream) as s:
+        resp = await s.get("/", stream=True)
+        assert await resp.raw.read(2) == b"he"
+        assert [chunk async for chunk in resp.raw] == [b"llo", *chunks[1:]]
+        assert await resp.raw.read() == b""
+
+
+@pytest.mark.asyncio
 async def test_asgi_stream_error_before_headers():
     async def failing_app(scope, receive, send):
         raise RuntimeError("application failed")
@@ -886,13 +901,67 @@ def test_thread_asgi_sse_function(reject_lifespan):
 
 
 def test_thread_asgi_lifespan_startup_failed():
+    loops = []
+
     async def failing_app(scope, receive, send):
+        loops.append(asyncio.get_running_loop())
         assert (await receive())["type"] == "lifespan.startup"
         await send({"type": "lifespan.startup.failed", "message": "startup failed"})
 
     with Session(app=failing_app) as s:
         with pytest.raises(RuntimeError, match="startup failed"):
             s.get("/")
+    assert loops[0].is_closed()
+
+
+@pytest.mark.parametrize("shutdown", ("complete", "failed"))
+def test_thread_asgi_lifespan_shutdown(shutdown):
+    events = []
+    loops = []
+
+    async def lifespan_app(scope, receive, send):
+        if scope["type"] == "lifespan":
+            events.append((await receive())["type"])
+            await send({"type": "lifespan.startup.complete"})
+            events.append((await receive())["type"])
+            await send({"type": f"lifespan.shutdown.{shutdown}"})
+            return
+        loops.append(asyncio.get_running_loop())
+        await app(scope, receive, send)
+
+    with Session(app=lifespan_app) as s:
+        assert s.get("/hello").status_code == 200
+        assert s.get("/hello").status_code == 200
+        assert loops[0] is loops[1]
+        assert loops[0].is_running()
+    s.close()
+    assert events == ["lifespan.startup", "lifespan.shutdown"]
+    assert loops[0].is_closed()
+
+    with s:
+        assert s.get("/hello").status_code == 200
+        assert loops[2] is not loops[0]
+    assert loops[2].is_closed()
+
+
+def test_thread_asgi_close_pending_websocket():
+    stopped = []
+
+    async def websocket(scope, receive, send):
+        if scope["type"] == "lifespan":
+            return
+        assert (await receive())["type"] == "websocket.connect"
+        await send({"type": "websocket.accept"})
+        try:
+            await receive()
+        finally:
+            stopped.append(asyncio.get_running_loop())
+
+    with Session(app=websocket) as s:
+        assert s.get("ws://default/").status_code == 101
+        assert not stopped
+    assert len(stopped) == 1
+    assert stopped[0].is_closed()
 
 
 def test_thread_asgi_sse_close():
