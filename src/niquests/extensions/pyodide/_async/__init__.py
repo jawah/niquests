@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import time
 import typing
 from datetime import timedelta
@@ -19,6 +18,7 @@ from ....packages.urllib3.util import Timeout as TimeoutSauce
 from ....packages.urllib3.util.retry import Retry
 from ....structures import CaseInsensitiveDict
 from ....utils import _swap_context, get_encoding_from_headers
+from .. import _body_chunk, _body_length, _check_length, _read_body, _read_error
 
 if typing.TYPE_CHECKING:
     from ....typing import ProxyType, RetryType, TLSClientCertType, TLSVerifyType
@@ -36,8 +36,13 @@ class _AsyncPyodideRawIO:
         self,
         js_response: typing.Any,  # JavaScript Response object
         timeout: float | None = None,
+        signal: typing.Any = None,
+        expected_length: int | None = None,
     ) -> None:
         self._js_response = js_response
+        self._signal = signal
+        self._expected_length = expected_length
+        self._received = 0
         self._timeout = timeout
         self._buffer = BytesQueueBuffer()
         self._closed = False
@@ -49,12 +54,9 @@ class _AsyncPyodideRawIO:
     async def _ensure_reader(self) -> None:
         """Initialize the stream reader if not already done."""
         if self._reader is None and self._js_response is not None:
-            try:
-                body = self._js_response.body
-                if body is not None:
-                    self._reader = body.getReader()
-            except Exception:
-                pass
+            body = self._js_response.body
+            if body:
+                self._reader = body.getReader()
 
     async def read(self, amt: int | None = None, decode_content: bool = True) -> bytes:
         """
@@ -66,11 +68,7 @@ class _AsyncPyodideRawIO:
             return self._buffer.get(len(self._buffer)) if len(self._buffer) > 0 else b""
 
         if self._finished:
-            if len(self._buffer) == 0:
-                return b""
-            if amt is None or amt < 0:
-                return self._buffer.get(len(self._buffer))
-            return self._buffer.get(min(amt, len(self._buffer)))
+            return b""
 
         if amt is None or amt < 0:
             # Read everything remaining
@@ -105,19 +103,19 @@ class _AsyncPyodideRawIO:
                     result = await self._reader.read()
             else:
                 result = await self._reader.read()
+        except Exception as e:
+            raise _read_error(e, self._signal) from e
 
-            if result.done:
-                return None
+        if result.done:
+            _check_length(self._expected_length, self._received)
+            return None
 
-            value = result.value
-            if value is not None:
-                # Convert Uint8Array to bytes
-                return bytes(value.to_py())
-            return None
-        except asyncio.TimeoutError:
-            raise ReadTimeout("Read timed out while streaming Pyodide response")
-        except Exception:
-            return None
+        value = result.value
+        if value is not None:
+            chunk = bytes(value.to_py())
+            self._received += len(chunk)
+            return chunk
+        return None  # Defensive: Fetch yields a Uint8Array until EOF.
 
     async def _stream_chunks(self) -> typing.AsyncGenerator[bytes, None]:
         """Async generator that yields chunks from the stream."""
@@ -214,6 +212,9 @@ class AsyncPyodideAdapter(AsyncBaseAdapter):
             try:
                 response = await self._do_send(request, stream, timeout)
             except Exception as err:
+                # The server already answered. Do not replay an upload on a failed read.
+                if isinstance(err, (ConnectionError, ReadTimeout)) and err.response is not None:
+                    raise
                 retries = retries.increment(method, request.url, error=err)
                 await retries.async_sleep()
                 continue
@@ -257,7 +258,7 @@ class AsyncPyodideAdapter(AsyncBaseAdapter):
 
         # WebSocket: delegate to browser native WebSocket API
         if scheme in ("ws", "wss"):
-            return await self._do_send_ws(request, url)
+            return await self._do_send_ws(request, url, timeout)
 
         # SSE: delegate to pyfetch streaming + manual SSE parsing
         if scheme in ("sse", "psse"):
@@ -276,26 +277,12 @@ class AsyncPyodideAdapter(AsyncBaseAdapter):
         # Prepare body
         body = request.body
         if body is not None:
-            if isinstance(body, str):
-                body = body.encode("utf-8")
+            if isinstance(body, (str, memoryview)):
+                body = _body_chunk(body)
             elif hasattr(body, "__aiter__"):
-                # Consume async iterable body
-                chunks: list[bytes] = []
-                async for chunk in body:  # type: ignore[union-attr]
-                    if isinstance(chunk, str):
-                        chunks.append(chunk.encode("utf-8"))
-                    else:
-                        chunks.append(chunk)
-                body = b"".join(chunks)
+                body = b"".join([_body_chunk(chunk) async for chunk in body])  # type: ignore[union-attr]
             elif isinstance(body, typing.Iterable) and not isinstance(body, (bytes, bytearray)):
-                # Consume sync iterable body
-                chunks = []
-                for chunk in body:
-                    if isinstance(chunk, str):
-                        chunks.append(chunk.encode("utf-8"))
-                    elif isinstance(chunk, bytes):
-                        chunks.append(chunk)
-                body = b"".join(chunks)
+                body = b"".join(_body_chunk(chunk) for chunk in body)
 
         # Build fetch options
         fetch_options: dict[str, typing.Any] = {
@@ -320,9 +307,20 @@ class AsyncPyodideAdapter(AsyncBaseAdapter):
         except Exception as e:
             err_str = str(e).lower()
             if "abort" in err_str or "timeout" in err_str or "timed out" in err_str:
-                raise ConnectTimeout(f"Connection to {request.url} timed out")
-            raise ConnectionError(f"Failed to fetch {request.url}: {e}")
+                raise ConnectTimeout(f"Connection to {request.url} timed out") from e
+            raise ConnectionError(f"Failed to fetch {request.url}: {e}") from e
 
+        return await self._build_response(request, js_response, stream, timeout, signal)
+
+    async def _build_response(
+        self,
+        request: PreparedRequest,
+        js_response: typing.Any,
+        stream: bool,
+        timeout: int | float | None,
+        signal: typing.Any,
+        extension: typing.Any = None,
+    ) -> AsyncResponse:
         # Parse response headers
         response_headers: dict[str, str] = {}
         try:
@@ -334,11 +332,11 @@ class AsyncPyodideAdapter(AsyncBaseAdapter):
                         response_headers[key if isinstance(key, str) else key.decode("latin-1")] = (
                             value if isinstance(value, str) else value.decode("latin-1")
                         )
-                elif hasattr(js_headers, "entries"):
+                elif hasattr(js_headers, "entries"):  # Defensive: older JS Headers interface.
                     # JavaScript Headers.entries() returns an iterator
                     for entry in js_headers.entries():
                         response_headers[entry[0]] = entry[1]
-        except Exception:
+        except Exception:  # Defensive: inaccessible Fetch headers.
             pass
 
         # Build response object
@@ -346,19 +344,25 @@ class AsyncPyodideAdapter(AsyncBaseAdapter):
         response.status_code = js_response.status
         response.headers = CaseInsensitiveDict(response_headers)
         response.request = request
-        response.url = js_response.url or request.url
+        response.url = request.url if extension is not None else js_response.url or request.url
         response.encoding = get_encoding_from_headers(response_headers)
 
         # Try to get status text
         try:
             response.reason = js_response.status_text or ""
-        except Exception:
+        except Exception:  # Defensive: missing Fetch status text.
             response.reason = ""
 
-        if stream:
+        expected = _body_length(js_response, response.headers, request.method)
+        if extension is not None and response.status_code in (200, 204):
+            raw_io = _AsyncPyodideRawIO(None)
+            raw_io.extension = extension
+            raw_io.headers = response_headers
+            response.raw = raw_io  # type: ignore
+        elif stream:
             # For streaming: set up async raw IO using the JS Response object
             # This provides true streaming without buffering entire response
-            raw_io = _AsyncPyodideRawIO(js_response.js_response, timeout)
+            raw_io = _AsyncPyodideRawIO(js_response.js_response, timeout, signal, expected)
             raw_io.headers = response_headers
             response.raw = raw_io  # type: ignore
             response._content = False  # type: ignore[assignment]
@@ -368,11 +372,12 @@ class AsyncPyodideAdapter(AsyncBaseAdapter):
             try:
                 if timeout is not None:
                     async with asyncio_timeout(timeout):
-                        response_body = await js_response.bytes()
+                        response_body = await _read_body(js_response)
                 else:
-                    response_body = await js_response.bytes()
-            except asyncio.TimeoutError:
-                raise ReadTimeout(f"Read timed out for {request.url}")
+                    response_body = await _read_body(js_response)
+            except Exception as e:
+                raise _read_error(e, signal, response) from e
+            _check_length(expected, len(response_body), response)
 
             response._content = response_body
             raw_io = _AsyncPyodideRawIO(None, timeout)
@@ -383,16 +388,18 @@ class AsyncPyodideAdapter(AsyncBaseAdapter):
 
         return response  # type: ignore[return-value]
 
-    async def _do_send_ws(self, request: PreparedRequest, url: str) -> AsyncResponse:
+    async def _do_send_ws(self, request: PreparedRequest, url: str, timeout: int | float | None) -> AsyncResponse:
         """Handle WebSocket connections via browser native WebSocket API."""
         from ._ws import AsyncPyodideWebSocketExtension
 
         ext = AsyncPyodideWebSocketExtension()
 
         try:
-            await ext.start(url)
+            await ext.start(url, timeout)
+        except TimeoutError as e:
+            raise ConnectTimeout(f"WebSocket connection to {url} timed out") from e
         except Exception as e:
-            raise ConnectionError(f"WebSocket connection to {url} failed: {e}")
+            raise ConnectionError(f"WebSocket connection to {url} failed: {e}") from e
 
         response = Response()
         response.status_code = 101
@@ -430,24 +437,9 @@ class AsyncPyodideAdapter(AsyncBaseAdapter):
         try:
             await ext.start(http_url, headers=headers_dict)
         except Exception as e:
-            raise ConnectionError(f"SSE connection to {url} failed: {e}")
+            raise ConnectionError(f"SSE connection to {url} failed: {e}") from e
 
-        response = Response()
-        response.status_code = 200
-        response.headers = CaseInsensitiveDict({"content-type": "text/event-stream"})
-        response.request = request
-        response.url = url
-        response.reason = "OK"
-
-        raw_io = _AsyncPyodideRawIO(None)
-        raw_io.extension = ext
-        response.raw = raw_io  # type: ignore
-        response._content = False  # type: ignore[assignment]
-        response._content_consumed = False
-
-        _swap_context(response)
-
-        return response  # type: ignore[return-value]
+        return await self._build_response(request, ext.response, False, None, None, ext)
 
     async def close(self) -> None:
         """Clean up adapter resources."""
