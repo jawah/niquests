@@ -9,6 +9,9 @@ Release History
   Both clients emit a `SecurityWarning` when TLS verification changes on a busy pool, including when switching certificate fingerprints.
   The request continues and may reuse the previous TLS settings. See [GHSA-8mff-7hx7-cg4c](https://github.com/jawah/niquests/security/advisories/GHSA-8mff-7hx7-cg4c).
 
+**Changed**
+- Up to 10% overall throughput performance improvement regardless of the protocol.
+
 **Fixed**
 - Requests using `json=` with MeteorJSON now raise `InvalidJSONError` for NaN and infinities instead of silently sending `null`.
 - Combining two lifecycle hooks with `+` no longer modifies the original hooks.
@@ -31,6 +34,7 @@ Release History
 - Interrupted ASGI response streams now raise `niquests.ConnectionError` before headers or during body reads, preserving the original application exception when present.
 - Cancelling an ASGI request or a pending read now stops its unfinished request task and propagates cancellation. HTTP and SSE streams finish at the final body without cancelling background work.
 - WebSocket and SSE handshakes now respect request timeouts in both ASGI clients. WebSocket connections no longer hang when the app exits unexpectedly. SSE errors now preserve the application exception.
+- On Python 3.10 and earlier, ASGI timeouts now raise `ConnectTimeout` or `ReadTimeout` and clean up the pending task when the transport raises the built-in `TimeoutError`.
 - Closing a synchronous `Session` with an ASGI app now cancels pending tasks and closes the worker event loop after lifespan shutdown.
 - Iterating over an ASGI response's `raw` stream after a partial `read()` now yields the remaining buffered bytes first.
 - Multiplexed requests now run response hooks for every redirect and the final response. A limited `gather()` finishes the selected redirect chain before returning.

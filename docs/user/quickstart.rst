@@ -342,7 +342,7 @@ streamed to a file:
     .. code:: python
 
         with open(filename, 'wb') as fd:
-            for chunk in r.iter_content(chunk_size=128):
+            for chunk in r.iter_content(chunk_size=64 * 1024):
                 fd.write(chunk)
 
 .. tab:: 🔀 Async
@@ -350,7 +350,7 @@ streamed to a file:
     .. code:: python
 
         with open(filename, 'wb') as fd:
-            async for chunk in await r.iter_content(chunk_size=128):
+            async for chunk in await r.iter_content(chunk_size=64 * 1024):
                 fd.write(chunk)
 
     .. warning:: Consider ``aiofiles`` or a similar library to avoid blocking
@@ -358,10 +358,12 @@ streamed to a file:
 
 Using :meth:`Response.iter_content <niquests.Response.iter_content>` will handle a lot
 of what you would otherwise have to handle when using
-:attr:`Response.raw <niquests.Response.raw>` directly. When streaming a
-download, the above is the preferred and recommended way to retrieve the
-content. Note that ``chunk_size`` can be freely adjusted to a number that
-may better fit your use cases.
+:attr:`Response.raw <niquests.Response.raw>` directly.
+
+For large file downloads, try 64 KiB chunks to reduce the number of writes.
+Chunks can be smaller than the requested size. For live streams, omit
+``chunk_size`` to receive data as it arrives. A larger chunk size can delay
+delivery while the client waits for more data.
 
 .. note::
 
@@ -1247,13 +1249,10 @@ Async lazy responses and manual scheduling
 described above. It does not enable HTTP/2 or HTTP/3 multiplexing; protocol
 negotiation remains automatic.
 
-Each awaited request method submits its request and returns a lazy,
-promise-backed response without waiting for that exchange to finish. Submit
-several requests before resolving them so HTTP/2 or HTTP/3 streams can progress
-concurrently on the underlying connection. Resolve the promises explicitly with
-``await session.gather()``.
-
-Look at this basic sample::
+For a batch of requests to the same HTTP/2 or HTTP/3 origin, try submitting
+them in a loop with ``multiplexed=True``. Each ``await s.get(...)`` can return
+a lazy response while earlier exchanges are still in flight. One
+``await s.gather()`` then resolves the outstanding responses::
 
     import asyncio
     from niquests import AsyncSession
@@ -1272,6 +1271,12 @@ Look at this basic sample::
     if __name__ == "__main__":
         asyncio.run(main())
 
+
+This pattern avoids creating a separate asyncio task for every request.
+For independent requests to several origins or HTTP/1.1 servers, start with
+the ordinary ``AsyncSession`` and ``asyncio.gather()`` example above. When
+comparing the two approaches, time the full batch through response resolution
+and body consumption.
 
 Unlike synchronous lazy responses, an asynchronous lazy response cannot resolve
 itself while a non-awaitable attribute is being accessed, because doing so would

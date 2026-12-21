@@ -549,6 +549,13 @@ class PreparedRequest:
     def prepare_headers(self, headers: HeadersType | None) -> None:
         """Prepares the given HTTP headers."""
 
+        # urllib3 stores header values in mutable lists. Only share our own tuples.
+        if type(headers) is CaseInsensitiveDict and all(
+            isinstance(name, str) and isinstance(entry, tuple) for name, entry in headers._store.items()
+        ):
+            self.headers = headers.copy()
+            return
+
         self.headers = CaseInsensitiveDict()
 
         if headers:
@@ -765,6 +772,9 @@ class PreparedRequest:
         """
         assert self.headers is not None, "method prepare_cookies must be invoked after prepare_headers"
 
+        if cookies is None:
+            self._cookies = RequestsCookieJar()
+            return
         if type(cookies) is cookielib.CookieJar:
             # A plain stdlib CookieJar carries no special behavior, so we coerce it into a
             # RequestsCookieJar to expose the convenient mapping interface.
@@ -1129,6 +1139,10 @@ class Response:
         Determine if response isn't received and is actually a placeholder.
         Only significant if request was sent through a multiplexed connection.
         """
+        # Adapters add and remove _promise on the instance. Subclasses may
+        # provide it through a slot or descriptor instead.
+        if type(self) in (Response, AsyncResponse):
+            return "_promise" in object.__getattribute__(self, "__dict__")
         try:
             super().__getattribute__("_promise")
             return True
@@ -1144,6 +1158,9 @@ class Response:
             pass
 
     def __getattribute__(self, item):
+        if type(self) is Response and "_promise" not in object.__getattribute__(self, "__dict__"):
+            return object.__getattribute__(self, item)
+
         getattribute = super().__getattribute__
         try:
             if getattribute("raw") is None and item in Response.__lazy_attrs__ and getattribute("lazy"):
@@ -1322,30 +1339,30 @@ class Response:
         """
 
         def generate() -> typing.Generator[bytes, None, None]:
-            assert self.raw is not None
+            raw = self.raw
+            assert raw is not None
 
-            can_track_progress = hasattr(self.raw, "_fp") and hasattr(self.raw._fp, "data_in_count")
-
-            if can_track_progress and self.download_progress is None:
-                if "content-length" in self.headers:
-                    self.download_progress = TransferProgress()
-                    try:
-                        self.download_progress.content_length = int(self.headers["content-length"])
-                    except ValueError:
-                        pass
-            # Special case for urllib3.
-            if hasattr(self.raw, "stream"):
+            progress = self.download_progress
+            if progress is None and hasattr(getattr(raw, "_fp", None), "data_in_count") and "content-length" in self.headers:
+                self.download_progress = progress = TransferProgress()
                 try:
-                    for chunk in self.raw.stream(chunk_size, decode_content=True):
-                        if self.download_progress is not None:
-                            self.download_progress.total = self.raw._fp.data_in_count  # type: ignore[union-attr]
+                    progress.content_length = int(self.headers["content-length"])
+                except ValueError:
+                    pass
+
+            # Special case for urllib3.
+            if hasattr(raw, "stream"):
+                try:
+                    for chunk in raw.stream(chunk_size, decode_content=True):
+                        if progress is not None:
+                            progress.total = raw._fp.data_in_count  # type: ignore[union-attr]
                         yield chunk
                 except (ProtocolError, DecodeError, ReadTimeoutError, SSLError) as e:
                     self._raise_stream_error(e)
             else:
                 # Standard file-like object.
                 while True:
-                    chunk = self.raw.read(chunk_size)
+                    chunk = raw.read(chunk_size)
                     if not chunk:
                         break
                     yield chunk
@@ -1790,6 +1807,9 @@ class AsyncResponse(Response):
         return super().__getstate__()
 
     def __getattribute__(self, item):
+        if type(self) is AsyncResponse and "_promise" not in object.__getattribute__(self, "__dict__"):
+            return object.__getattribute__(self, item)
+
         if item in AsyncResponse.__lazy_attrs__ and self.lazy:
             raise MultiplexingError(
                 "Accessing a lazy async response produced by an AsyncSession is forbidden this way. "
@@ -1823,24 +1843,23 @@ class AsyncResponse(Response):
             bytes,
             None,
         ]:
-            assert self.raw is not None
+            raw = self.raw
+            assert raw is not None
 
-            can_track_progress = hasattr(self.raw, "_fp") and hasattr(self.raw._fp, "data_in_count")
-
-            if can_track_progress and self.download_progress is None:
-                if "content-length" in self.headers:
-                    self.download_progress = TransferProgress()
-                    try:
-                        self.download_progress.content_length = int(self.headers["content-length"])
-                    except ValueError:
-                        pass
+            progress = self.download_progress
+            if progress is None and hasattr(getattr(raw, "_fp", None), "data_in_count") and "content-length" in self.headers:
+                self.download_progress = progress = TransferProgress()
+                try:
+                    progress.content_length = int(self.headers["content-length"])
+                except ValueError:
+                    pass
 
             while True:
                 try:
-                    chunk = await self.raw.read(chunk_size, decode_content=True)
+                    chunk = await raw.read(chunk_size, decode_content=True)
 
-                    if self.download_progress is not None:
-                        self.download_progress.total = self.raw._fp.data_in_count  # type: ignore[union-attr]
+                    if progress is not None:
+                        progress.total = raw._fp.data_in_count  # type: ignore[union-attr]
                 except (ProtocolError, DecodeError, ReadTimeoutError, SSLError) as e:
                     self._raise_stream_error(e)
 

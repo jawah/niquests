@@ -895,7 +895,7 @@ class AsyncSession(Session):
         request.conn_info = _deepcopy_ci(request.conn_info)
 
         # We are leveraging a multiplexed connection
-        if hasattr(r, "lazy") and r.lazy is True:
+        if getattr(r, "lazy", False) is True:
 
             async def _redirect_method_ref(x, y):
                 aiter_gen = self.resolve_redirects(x, y, yield_requests=True, **kwargs)
@@ -1011,9 +1011,11 @@ class AsyncSession(Session):
     ) -> typing.AsyncGenerator[AsyncResponse | PreparedRequest, None]:
         """Receives a Response. Returns a generator of Responses or Requests."""
 
-        hist = []  # keep track of history
-
         url = self.get_redirect_target(resp)
+        if not url:
+            return
+
+        hist = []  # keep track of history
         previous_fragment = urlparse(req.url).fragment
         while url:
             prepared_request = req.copy()
@@ -1142,7 +1144,7 @@ class AsyncSession(Session):
                 # If the initial request was intended to be lazy but didn't meet required criteria
                 # e.g. Setting multiplexed=True, requesting HTTP/1.1 only capable and getting redirected
                 # to an HTTP/2+ endpoint.
-                if hasattr(resp, "lazy") and resp.lazy:
+                if getattr(resp, "lazy", False):
                     await self.gather(resp)
 
                 if self.allow_incoming_cookies:

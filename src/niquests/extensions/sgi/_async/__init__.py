@@ -34,7 +34,7 @@ async def _handshake(
     try:
         async with asyncio_timeout(timeout):
             yield
-    except asyncio.TimeoutError as exc:
+    except (asyncio.TimeoutError, TimeoutError) as exc:
         await extension.close()
         raise ConnectTimeout("Timed out waiting for the ASGI handshake") from exc
     except asyncio.CancelledError:
@@ -78,7 +78,7 @@ class _ASGIRawIO:
         try:
             async with asyncio_timeout(self._timeout):
                 message = await self._response_queue.get()
-        except asyncio.TimeoutError:
+        except (asyncio.TimeoutError, TimeoutError):
             await self._cancel_task()
             raise ReadTimeout("Read timed out while streaming ASGI response")
         except asyncio.CancelledError:
@@ -395,7 +395,7 @@ class AsyncServerGatewayInterface(AsyncBaseAdapter):
 
             return response  # type: ignore
 
-        except asyncio.TimeoutError:
+        except (asyncio.TimeoutError, TimeoutError):
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
@@ -437,7 +437,7 @@ class AsyncServerGatewayInterface(AsyncBaseAdapter):
 
                 await task
 
-        except asyncio.TimeoutError:
+        except (asyncio.TimeoutError, TimeoutError):
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task

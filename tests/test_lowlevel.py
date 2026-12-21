@@ -1829,6 +1829,29 @@ def test_h2_gather_hook_attribute_error(h2_server, explicit):
         assert calls == [response]
 
 
+def test_response_subclass_still_work(h2_server):
+    class CustomResponse(niquests.Response):
+        __slots__ = ("_promise",)
+
+    class CustomAdapter(niquests.adapters.HTTPAdapter):
+        def build_response(self, req, resp):
+            response = CustomResponse()
+            response.request = req
+            response.connection = self
+            response._promise = resp
+            resp.set_parameter("niquests_response", response)
+            return response
+
+    url, kwargs, _ = h2_server
+    with niquests.Session(**kwargs) as s:
+        s.mount(url, CustomAdapter())
+        response = s.get(url)
+        assert isinstance(response, CustomResponse)
+        assert response.lazy
+        assert response.status_code == 200
+        assert not response.lazy
+
+
 def test_h2_saturated_pool(h2_server):
     url, kwargs, streams = h2_server
     with niquests.Session(pool_maxsize=1, **kwargs) as s:
@@ -1839,6 +1862,8 @@ def test_h2_saturated_pool(h2_server):
         assert second.lazy
         s.gather()
         assert first.status_code == second.status_code == 200
+        assert first.conn_info is not second.conn_info
+        assert first.conn_info.http_version == second.conn_info.http_version
         assert streams == [1, 3]
 
 
@@ -1853,6 +1878,8 @@ async def test_async_h2_saturated_pool(h2_server):
         assert second.lazy
         await s.gather()
         assert first.status_code == second.status_code == 200
+        assert first.conn_info is not second.conn_info
+        assert first.conn_info.http_version == second.conn_info.http_version
         assert streams == [1, 3]
 
 

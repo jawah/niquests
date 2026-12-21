@@ -1183,10 +1183,7 @@ def _deepcopy_ci(o: ConnectionInfo | None) -> ConnectionInfo | None:
         return None
 
     n = ConnectionInfo()
-
-    for attr, val in vars(o).items():
-        setattr(n, attr, val)
-
+    vars(n).update(vars(o))
     return n
 
 

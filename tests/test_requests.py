@@ -764,6 +764,41 @@ class TestRequests:
         prep = ses.prepare_request(req)
         assert "Accept-Encoding" not in prep.headers
 
+    def test_prepared_request_isolation(self, httpbin):
+        calls = []
+        with Session() as s:
+            s.headers["X-Test"] = "session"
+            req = niquests.Request("GET", httpbin("headers"))
+            first = s.prepare_request(req)
+            second = s.prepare_request(req)
+            first.headers["X-Test"] = "first"
+            first.register_hook("response", calls.append)
+            first._cookies.set("private", "first")
+            first.prepare_cookies(first._cookies)
+
+            response = s.send(first)
+            assert response.json()["headers"]["X-Test"] == "first"
+            assert response.json()["headers"]["Cookie"] == "private=first"
+            headers = s.send(second).json()["headers"]
+            assert headers["X-Test"] == s.headers["X-Test"] == "session"
+            assert "Cookie" not in headers
+            assert not second._cookies and not s.cookies
+            assert calls == [response]
+            assert not req.hooks["response"] and not s.hooks["response"]
+
+    def test_prepared_header_names_and_repeated_values(self, httpbin):
+        headers = urllib3.HTTPHeaderDict()
+        headers.add("X-Repeat", "first")
+        headers.add("X-Repeat", "second")
+        req = niquests.Request("GET", httpbin("headers"), headers=CaseInsensitiveDict(headers))
+        prepared = req.prepare()
+        headers.add("X-Repeat", "third")
+        with Session() as s:
+            assert s.send(prepared).json()["headers"]["X-Repeat"] == "first, second"
+            response = s.get(httpbin("headers"), headers={b"X-Test": "bytes"})
+            assert response.request.headers["X-Test"] == "bytes"
+            assert response.json()["headers"]["X-Test"] == "bytes"
+
     def test_headers_preserve_order(self, httpbin):
         """Preserve order when headers provided as OrderedDict."""
         ses = niquests.Session()
