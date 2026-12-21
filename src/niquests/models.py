@@ -639,7 +639,7 @@ class PreparedRequest:
 
             if length:
                 self.headers["Content-Length"] = str(length)
-            elif body:
+            elif body and "Content-Length" not in self.headers:
                 self.headers["Transfer-Encoding"] = "chunked"
         else:
             # Multi-part file uploads.

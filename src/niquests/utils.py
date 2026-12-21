@@ -16,6 +16,7 @@ import ipaddress
 import os
 import re
 import socket
+import stat
 import struct
 import sys
 import tempfile
@@ -33,6 +34,11 @@ from urllib.request import (  # type: ignore[attr-defined]  # type: ignore[attr-
     proxy_bypass_environment,
 )
 from urllib.request import parse_http_list as _parse_list_header
+
+try:
+    import gzip
+except ImportError:
+    gzip = None  # type: ignore[assignment]
 
 if sys.platform != "emscripten":
     import wassima
@@ -154,6 +160,13 @@ def super_len(o: typing.Any) -> int:
         total_length = o.len
 
     elif hasattr(o, "fileno"):
+        # A gzip reader exposes the compressed file descriptor. Seeking to the
+        # decoded end would consume the stream. Check aiofiles and text wrappers too.
+        stream = getattr(o, "_file", o)
+        stream = getattr(stream, "buffer", stream)
+        if gzip is not None and isinstance(getattr(stream, "raw", stream), gzip.GzipFile):
+            return 0
+
         try:
             fileno = o.fileno()
         except (io.UnsupportedOperation, AttributeError):
@@ -162,7 +175,9 @@ def super_len(o: typing.Any) -> int:
             # `Tarfile.extractfile()`, per issue 5229.
             pass
         else:
-            total_length = os.fstat(fileno).st_size
+            info = os.fstat(fileno)
+            # A pipe's current buffer size says nothing about the complete body.
+            total_length = info.st_size if stat.S_ISREG(info.st_mode) else 0
 
     if hasattr(o, "tell") and not iscoroutinefunction(o.tell):
         try:
@@ -231,7 +246,7 @@ def get_netrc_auth(url: str | None, raise_errors: bool = False) -> tuple[str, st
     except OSError as e:
         if raise_errors:
             raise OSError("Problem accessing or reading the netrc file") from e
-    except AttributeError as e:
+    except AttributeError as e:  # Defensive: unexpected failure inside the netrc parser.
         if raise_errors:
             raise RuntimeError("Unexpected error while retrieving netrc authenticators") from e
     return None
@@ -1539,7 +1554,7 @@ def _can_support_wasi_native() -> bool:
 
     try:
         major, minor, patch = (int(part) for part in urllib3_version.split(".")[:3])
-    except (ValueError, TypeError):
+    except (ValueError, TypeError):  # Defensive: unexpected version string
         return False
 
     return (major, minor, patch) >= (2, 24, 900)

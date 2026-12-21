@@ -85,6 +85,7 @@ from .utils import (
     rewind_body,
     should_check_crl,
     should_check_ocsp,
+    super_len,
     urljoin_safe,
 )
 
@@ -649,6 +650,25 @@ class AsyncSession(Session):
         if isinstance(request, Request):
             raise ValueError("You can only send PreparedRequests.")
 
+        # Preparation cannot await tell(). Record the offset once, including for
+        # direct send() calls. Redirects copy the offset and the adjusted length.
+        if (
+            not isinstance(request._body_position, int)
+            and request.body is not None
+            and hasattr(request.body, "tell")
+            and iscoroutinefunction(request.body.tell)
+        ):
+            try:
+                position = await request.body.tell()
+            except OSError:
+                pass
+            else:
+                request._body_position = position
+                if position and request.headers is not None and "Content-Length" in request.headers:
+                    size = super_len(request.body)
+                    if size:
+                        request.headers["Content-Length"] = str(max(0, size - position))
+
         # Set defaults that the hooks can utilize to ensure they always have
         # the correct parameters to reproduce the previous request.
         kwargs.setdefault("stream", self.stream)
@@ -1023,8 +1043,6 @@ class AsyncSession(Session):
             if url.startswith("//"):
                 assert resp.url is not None
                 target_scheme = parse_scheme(resp.url)
-                if isinstance(target_scheme, bytes):
-                    target_scheme = target_scheme.decode()
                 url = ":".join([target_scheme, url])
 
             # Normalize url case and attach previous fragment if needed (RFC 7231 7.1.2)
@@ -1045,10 +1063,6 @@ class AsyncSession(Session):
                 assert isinstance(url, str), f"urljoin produced {type(url)} instead of str"
             else:
                 url = requote_uri(url)
-
-            # this shouldn't happen, but kept in extreme case of being nice with BC.
-            if isinstance(url, bytes):
-                url = url.decode("utf-8")
 
             prepared_request.url = url
             assert prepared_request.headers is not None
@@ -1225,17 +1239,6 @@ class AsyncSession(Session):
             prep.__dict__.update(r.__dict__)
             prep.prepare_content_length(prep.body)
             del prep._pending_async_auth
-
-        if (
-            isinstance(prep._body_position, object)
-            and prep.body is not None
-            and hasattr(prep.body, "tell")
-            and iscoroutinefunction(prep.body.tell)
-        ):
-            try:
-                prep._body_position = await prep.body.tell()
-            except OSError:
-                pass
 
         assert prep.url is not None
 

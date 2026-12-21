@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import gzip
 import os
 import tarfile
 import urllib.parse
@@ -144,6 +145,13 @@ class TestSuperLen:
             length = super_len(f)
             file_data = f.read()
         assert length == len(file_data)
+
+    @pytest.mark.parametrize("mode", ("rb", "rt"))
+    def test_super_len_does_not_consume_gzip(self, mode):
+        compressed = BytesIO(gzip.compress(b"payload"))
+        with gzip.open(compressed, mode) as fp:
+            assert super_len(fp) == 0
+            assert compressed.tell() == 0
 
     def test_super_len_with_no_matches(self):
         """Ensure that objects without any length methods default to 0"""

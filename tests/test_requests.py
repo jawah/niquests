@@ -439,6 +439,17 @@ class TestRequests:
             s.get_redirect_target(r)
         assert isinstance(caught.value.__cause__, UnicodeDecodeError)
 
+    def test_scheme_relative_redirect_with_byte_response_url(self, httpbin):
+        def encode_url(response, **kwargs):
+            if response.is_redirect:
+                response.url = response.url.encode("ascii")
+
+        target = httpbin("get")
+        r = niquests.get(httpbin("redirect-to"), params={"url": target.split(":", 1)[1]}, hooks={"response": [encode_url]})
+        assert isinstance(r.history[0].url, bytes)
+        assert r.url == target
+        assert r.status_code == 200
+
     def test_HTTP_200_OK_GET_WITH_PARAMS(self, httpbin):
         heads = {"User-agent": "Mozilla/5.0"}
 

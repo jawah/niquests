@@ -109,8 +109,8 @@ async def test_async_digest_auth_file_without_challenge(httpbin):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status", (307, 308))
-@pytest.mark.parametrize("async_file", (False, True))
-async def test_async_redirect_with_seekable_file(tmp_path, status, async_file):
+@pytest.mark.parametrize("async_file, offset", ((False, 5), (True, 0), (True, 5), (True, 12)))
+async def test_async_redirect_with_seekable_file(tmp_path, status, async_file, offset):
     def handler(sock):
         sock.settimeout(5)
         with sock.makefile("rb") as stream:
@@ -119,26 +119,55 @@ async def test_async_redirect_with_seekable_file(tmp_path, status, async_file):
             body = stream.read(int(headers["Content-Length"]))
         reply = b"200 OK" if b" /target " in line else f"{status} Redirect\r\nLocation: /target".encode()
         sock.sendall(b"HTTP/1.1 " + reply + b"\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
-        return line, body
+        return line, headers["Content-Length"], body
 
     path = tmp_path / "upload"
-    path.write_bytes(b"skip-payload")
+    data = b"skip-payload"
+    path.write_bytes(data)
     server = Server(handler, requests_to_handle=2)
     with server as (host, port):
         url = f"http://{host}:{port}/start"
         if async_file:
             async with aiofiles.open(path, "rb") as fp:
+                await fp.seek(offset)
                 r = await niquests.apost(url, data=fp)
         else:
             with path.open("rb") as fp:
-                fp.seek(5)
+                fp.seek(offset)
                 r = await niquests.apost(url, data=fp)
 
     assert r.status_code == 200
     assert [hop.status_code for hop in r.history] == [status]
     assert r.history[0].is_permanent_redirect is (status == 308)
-    expected = b"skip-payload" if async_file else b"payload"
-    assert server.handler_results == [(b"POST /start HTTP/1.1\r\n", expected), (b"POST /target HTTP/1.1\r\n", expected)]
+    expected = data[offset:]
+    assert server.handler_results == [
+        (b"POST /start HTTP/1.1\r\n", str(len(expected)), expected),
+        (b"POST /target HTTP/1.1\r\n", str(len(expected)), expected),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_async_send_partially_read_file(httpbin):
+    async with NamedTemporaryFile() as fp, AsyncSession() as s:
+        await fp.write(b"skip-payload")
+        await fp.seek(5)
+        req = s.prepare_request(Request("POST", httpbin("post"), data=fp))
+        r = await s.send(req)
+        assert r.json()["data"] == "payload"
+        assert r.request.headers["Content-Length"] == "7"
+
+
+@pytest.mark.asyncio
+async def test_async_gzip_upload_with_known_length(httpbin, tmp_path):
+    path = tmp_path / "upload.gz"
+    path.write_bytes(gzip.compress(b"skip-payload"))
+    with gzip.open(path, "rb") as stream:
+        fp = aiofiles.threadpool.wrap(stream)
+        assert await fp.read(5) == b"skip-"
+        r = await niquests.apost(httpbin("post"), data=fp, headers={"Content-Length": "7"})
+    assert r.json()["data"] == "payload"
+    assert r.request.headers["Content-Length"] == "7"
+    assert "Transfer-Encoding" not in r.request.headers
 
 
 @pytest.mark.asyncio
@@ -151,8 +180,6 @@ async def test_async_redirect_with_pipe(compressed):
     with os.fdopen(writer, "wb") as out:
         out.write(gzip.compress(b"payload") if compressed else b"payload")
     with os.fdopen(reader, "rb") as pipe:
-        # Buffer the input so the pipe's remaining size cannot be mistaken for the decoded length.
-        pipe.peek(1)
         # Only gzip can report its position. Neither stream can rewind the pipe.
         with gzip.GzipFile(fileobj=pipe) if compressed else pipe as stream:
             fp = aiofiles.threadpool.wrap(stream)

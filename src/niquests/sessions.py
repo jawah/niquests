@@ -2092,10 +2092,6 @@ class Session:
             else:
                 url = requote_uri(url)
 
-            # this shouldn't happen, but kept in extreme case of being nice with BC.
-            if isinstance(url, bytes):
-                url = url.decode("utf-8")
-
             prepared_request.url = url
             assert prepared_request.headers is not None
 

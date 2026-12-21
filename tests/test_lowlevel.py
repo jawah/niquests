@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gzip
 import hashlib
 import io
 import sys
@@ -9,6 +10,7 @@ from http.client import parse_headers
 from json import JSONDecodeError
 from urllib.request import parse_http_list, parse_keqv_list
 
+import aiofiles
 import pytest
 from aiofiles.tempfile import NamedTemporaryFile
 from niquests.packages.urllib3.exceptions import SecurityWarning
@@ -43,6 +45,50 @@ def test_chunked_upload():
 
     assert r.status_code == 200
     assert r.request.headers["Transfer-Encoding"] == "chunked"
+
+
+@pytest.fixture(params=(b"payload", b"a" * 65537), ids=("short", "compressible"))
+def gzip_upload(tmp_path, request):
+    path = tmp_path / "upload.gz"
+    path.write_bytes(gzip.compress(request.param))
+    with gzip.open(path, "rb") as fp:
+        yield fp, request.param
+
+
+def assert_chunked_upload(server, expected):
+    headers, body = server.handler_results[0].split(b"\r\n\r\n", 1)
+    assert b"transfer-encoding: chunked" in headers.lower()
+    assert b"content-length:" not in headers.lower()
+    stream = io.BytesIO(body)
+    received = bytearray()
+    while True:
+        size = int(stream.readline(), 16)
+        if not size:
+            break
+        received.extend(stream.read(size))
+        assert stream.readline() == b"\r\n"
+    assert stream.read() == b"\r\n"
+    assert received == expected
+
+
+def test_chunked_gzip_upload(gzip_upload):
+    fp, expected = gzip_upload
+    server = Server.basic_response_server(request_timeout=0.1)
+    with server as (host, port):
+        r = niquests.post(f"http://{host}:{port}/", data=fp)
+    assert r.status_code == 200
+    assert_chunked_upload(server, expected)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("async_file", (False, True))
+async def test_async_chunked_gzip_upload(gzip_upload, async_file):
+    fp, expected = gzip_upload
+    server = Server.basic_response_server(request_timeout=0.1)
+    with server as (host, port):
+        r = await niquests.apost(f"http://{host}:{port}/", data=aiofiles.threadpool.wrap(fp) if async_file else fp)
+    assert r.status_code == 200
+    assert_chunked_upload(server, expected)
 
 
 def test_chunked_encoding_error():
