@@ -146,6 +146,7 @@ class TestRequests:
 
         assert all(item is not None for item in pulse)
         assert pulse[-1].is_completed
+        assert pulse[-1].percentage == 100
         assert pulse[0].content_length == 3 * 1024 * 10
         assert len(pulse) > 1
 
@@ -416,6 +417,27 @@ class TestRequests:
         )
         assert "foo" not in s.cookies
 
+    def test_cookie_removal_by_domain_and_path(self, httpbin):
+        with niquests.Session() as s:
+            s.get(httpbin("cookies/set?token=root&keep=yes"))
+            s.get(httpbin("response-headers"), params={"Set-Cookie": "token=scoped; Path=/cookies"})
+            domain = urlparse(httpbin()).hostname
+            jar = s.cookies
+            jar.set("token", "other", domain="example.test", path="/cookies")
+
+            assert sorted(jar.list_domains()) == sorted([domain, "example.test"])
+            assert sorted(jar.list_paths()) == ["/", "/cookies"]
+            assert jar.get_dict(domain=domain, path="/cookies") == {"token": "scoped"}
+
+            jar.set("token", None, domain=domain, path="/cookies")
+            assert jar.get("token", domain=domain, path="/cookies") is None
+            assert jar.get("token", domain="example.test") == "other"
+            assert s.get(httpbin("cookies")).json()["cookies"] == {"token": "root", "keep": "yes"}
+
+            del jar["token"]
+            assert "token" not in jar
+            assert s.get(httpbin("cookies")).json()["cookies"] == {"keep": "yes"}
+
     def test_cookie_quote_wrapped(self, httpbin):
         s = niquests.Session()
         s.get(httpbin('cookies/set?foo="bar:baz"'))
@@ -684,6 +706,13 @@ class TestRequests:
 
         assert p.headers["Authorization"] == _basic_auth_str(username, password)
 
+    @pytest.mark.parametrize(
+        "auth, expected", (("abc", "Bearer abc"), ("Bearer abc", "Bearer abc"), ("Token abc", "Token abc"))
+    )
+    def test_token_auth(self, httpbin, auth, expected):
+        r = niquests.get(httpbin("headers"), auth=auth)
+        assert r.json()["headers"]["Authorization"] == expected
+
     def test_basicauth_encodes_byte_strings(self):
         """Ensure b'test' formats as the byte string "test" rather
         than the unicode string "b'test'" in Python 3.
@@ -791,20 +820,16 @@ class TestRequests:
 
         assert ("Proxy-Authorization" in prep.headers) is has_proxy_auth
 
-    def test_basicauth_with_netrc(self, httpbin):
-        auth = ("user", "pass")
+    def test_basicauth_with_netrc(self, httpbin, tmp_path, monkeypatch):
         wrong_auth = ("wronguser", "wrongpass")
         url = httpbin("basic-auth", "user", "pass")
 
-        old_auth = niquests.sessions.get_netrc_auth
+        netrc = tmp_path / ".netrc"
+        netrc.write_text(f"machine {urlparse(url).hostname} login user password pass\n")
+        monkeypatch.setenv("NETRC", str(netrc))
+        niquests.utils.get_netrc_auth.cache_clear()
 
         try:
-
-            def get_netrc_auth_mock(url):
-                return auth
-
-            niquests.sessions.get_netrc_auth = get_netrc_auth_mock
-
             # Should use netrc and work.
             r = niquests.get(url)
             assert r.status_code == 200
@@ -832,7 +857,7 @@ class TestRequests:
             r = s.get(url)
             assert r.status_code == 401
         finally:
-            niquests.sessions.get_netrc_auth = old_auth
+            niquests.utils.get_netrc_auth.cache_clear()
 
     def test_DIGEST_HTTP_200_OK_GET(self, httpbin):
         for authtype in self.digest_auth_algo:
@@ -1264,6 +1289,22 @@ class TestRequests:
             )
         assert r.status_code == 200
 
+    def test_multipart_post_with_part_headers(self, httpbin):
+        files = {"file": ("note.txt", b"hello", "text/plain", {b"X-Part": b"first"})}
+        r = niquests.post(httpbin("post"), data={"tag": ["foo", "bar"]}, files=files)
+
+        assert r.status_code == 200
+        body = r.json()
+        assert body["form"] == {"tag": ["foo", "bar"]}
+        assert body["files"] == {"file": "hello"}
+        assert b"X-Part: first\r\n" in r.request.body
+        assert "X-Part" not in body["headers"]
+
+    def test_multipart_invalid_part_header_name(self, httpbin):
+        files = {"file": ("note.txt", b"hello", "text/plain", {b"X-\xff": b"value"})}
+        with pytest.raises(ValueError, match="non-decodable headers"):
+            niquests.post(httpbin("post"), files=files)
+
     def test_unicode_multipart_post_fieldnames(self, httpbin):
         filename = os.path.splitext(__file__)[0] + ".py"
         with open(filename, "rb") as f:
@@ -1412,6 +1453,21 @@ class TestRequests:
         resp = s.send(prep)
 
         assert hasattr(resp, "hook_working")
+
+    @pytest.mark.parametrize("prepared", (False, True))
+    def test_deregister_hook(self, httpbin, prepared):
+        def hook(request, **kwargs):
+            request.headers["X-Removed"] = "yes"
+
+        req = niquests.Request("GET", httpbin("headers"), hooks={"pre_request": hook})
+        if prepared:
+            req = req.prepare()
+
+        assert req.deregister_hook("pre_request", hook) is True
+        assert req.deregister_hook("pre_request", hook) is False
+        with niquests.Session() as s:
+            r = s.send(req if prepared else req.prepare())
+        assert "X-Removed" not in r.json()["headers"]
 
     def test_prepared_from_session(self, httpbin):
         class DummyAuth(niquests.auth.AuthBase):

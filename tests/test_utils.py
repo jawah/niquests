@@ -184,16 +184,23 @@ class TestUnquoteHeaderValue:
         assert unquote_header_value('"\\\\Comp\\Res"', True) == "\\\\Comp\\Res"
 
 
+@pytest.fixture
+def clean_cache_proxies():
+    getproxies.cache_clear()
+    getproxies_environment.cache_clear()
+    yield
+    getproxies.cache_clear()
+    getproxies_environment.cache_clear()
+
+
 class TestGetEnvironProxies:
     """Ensures that IP addresses are correctly matches with ranges
     in no_proxy variable.
     """
 
     @pytest.fixture(autouse=True, params=["no_proxy", "NO_PROXY"])
-    def no_proxy(self, request, monkeypatch):
+    def no_proxy(self, request, monkeypatch, clean_cache_proxies):
         monkeypatch.setenv(request.param, "192.168.0.0/24,127.0.0.1,localhost.localdomain,172.16.1.1")
-        getproxies.cache_clear()
-        getproxies_environment.cache_clear()
 
     @pytest.mark.parametrize(
         "url",
@@ -624,7 +631,7 @@ def test_urldefragauth(url, expected):
         ("http://[1:2:3:9::2]/", False),
     ),
 )
-def test_should_bypass_proxies(url, expected, monkeypatch):
+def test_should_bypass_proxies(url, expected, monkeypatch, clean_cache_proxies):
     """Tests for function should_bypass_proxies to check if proxy
     can be bypassed or not
     """
@@ -724,7 +731,7 @@ def test_should_bypass_proxies_no_proxy(url, expected, monkeypatch):
         ("http://192.168.0.10/", False, "192.168.0.1"),
     ),
 )
-def test_should_bypass_proxies_win_registry(url, expected, override, monkeypatch):
+def test_should_bypass_proxies_win_registry(url, expected, override, monkeypatch, clean_cache_proxies):
     """Tests for function should_bypass_proxies to check if proxy
     can be bypassed or not with Windows registry settings
     """
@@ -758,13 +765,11 @@ def test_should_bypass_proxies_win_registry(url, expected, override, monkeypatch
     monkeypatch.setenv("NO_PROXY", "")
     monkeypatch.setattr(winreg, "OpenKey", OpenKey)
     monkeypatch.setattr(winreg, "QueryValueEx", QueryValueEx)
-    getproxies.cache_clear()
-    getproxies_environment.cache_clear()
     assert should_bypass_proxies(url, None) == expected
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Test only on Windows")
-def test_should_bypass_proxies_win_registry_bad_values(monkeypatch):
+def test_should_bypass_proxies_win_registry_bad_values(monkeypatch, clean_cache_proxies):
     """Tests for function should_bypass_proxies to check if proxy
     can be bypassed or not with Windows invalid registry settings.
     """
@@ -793,8 +798,6 @@ def test_should_bypass_proxies_win_registry_bad_values(monkeypatch):
     monkeypatch.setenv("NO_PROXY", "")
     monkeypatch.setattr(winreg, "OpenKey", OpenKey)
     monkeypatch.setattr(winreg, "QueryValueEx", QueryValueEx)
-    getproxies.cache_clear()
-    getproxies_environment.cache_clear()
     assert should_bypass_proxies("http://172.16.1.1/", None) is False
 
 
