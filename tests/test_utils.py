@@ -24,6 +24,7 @@ from niquests.utils import (
     get_auth_from_url,
     get_encoding_from_headers,
     get_environ_proxies,
+    get_netrc_auth,
     getproxies,
     getproxies_environment,
     guess_filename,
@@ -182,6 +183,37 @@ class TestUnquoteHeaderValue:
 
     def test_is_filename(self):
         assert unquote_header_value('"\\\\Comp\\Res"', True) == "\\\\Comp\\Res"
+
+
+@pytest.fixture
+def netrc_file(tmp_path, monkeypatch):
+    path = tmp_path / ".netrc"
+    monkeypatch.setenv("NETRC", str(path))
+    get_netrc_auth.cache_clear()
+    yield path
+    get_netrc_auth.cache_clear()
+
+
+def test_get_netrc_auth_without_credentials(netrc_file):
+    netrc_file.write_text("machine example.org password secret\n")
+    assert get_netrc_auth(None) is None
+    assert get_netrc_auth("file:///example") is None
+    assert get_netrc_auth("https://example.org") is None
+
+
+def test_get_netrc_auth_invalid_file(netrc_file):
+    netrc_file.write_text("machine example.org invalid\n")
+    assert get_netrc_auth("https://example.org") is None
+    with pytest.raises(ValueError, match="Syntax error in netrc file"):
+        get_netrc_auth("https://example.org", raise_errors=True)
+
+
+def test_get_netrc_auth_unreadable_file(netrc_file):
+    netrc_file.mkdir()
+    assert get_netrc_auth("https://example.org") is None
+    with pytest.raises(OSError, match="Problem accessing or reading the netrc file") as caught:
+        get_netrc_auth("https://example.org", raise_errors=True)
+    assert isinstance(caught.value.__cause__, OSError)
 
 
 @pytest.fixture

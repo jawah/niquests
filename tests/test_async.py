@@ -5,15 +5,19 @@ import gzip
 import json
 import os
 import pickle
+from http.client import parse_headers
 from unittest import mock
 
+import aiofiles
 import pytest
 from aiofiles.tempfile import NamedTemporaryFile
 
 import niquests
 from niquests import AsyncResponse, AsyncSession, Request, Response, RetryConfiguration
 from niquests.auth import AsyncHTTPDigestAuth
-from niquests.exceptions import MultiplexingError, ReadTimeout, RetryError, TooManyRedirects
+from niquests.exceptions import MultiplexingError, ReadTimeout, RetryError, TooManyRedirects, UnrewindableBodyError
+
+from .testserver.server import Server
 
 
 @pytest.mark.asyncio
@@ -101,6 +105,89 @@ async def test_async_digest_auth_file_without_challenge(httpbin):
         upload = r.json()
         assert upload["data"] == "payload"
         assert "Authorization" not in upload["headers"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", (307, 308))
+@pytest.mark.parametrize("async_file", (False, True))
+async def test_async_redirect_with_seekable_file(tmp_path, status, async_file):
+    def handler(sock):
+        sock.settimeout(5)
+        with sock.makefile("rb") as stream:
+            line = stream.readline()
+            headers = parse_headers(stream)
+            body = stream.read(int(headers["Content-Length"]))
+        reply = b"200 OK" if b" /target " in line else f"{status} Redirect\r\nLocation: /target".encode()
+        sock.sendall(b"HTTP/1.1 " + reply + b"\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+        return line, body
+
+    path = tmp_path / "upload"
+    path.write_bytes(b"skip-payload")
+    server = Server(handler, requests_to_handle=2)
+    with server as (host, port):
+        url = f"http://{host}:{port}/start"
+        if async_file:
+            async with aiofiles.open(path, "rb") as fp:
+                r = await niquests.apost(url, data=fp)
+        else:
+            with path.open("rb") as fp:
+                fp.seek(5)
+                r = await niquests.apost(url, data=fp)
+
+    assert r.status_code == 200
+    assert [hop.status_code for hop in r.history] == [status]
+    assert r.history[0].is_permanent_redirect is (status == 308)
+    expected = b"skip-payload" if async_file else b"payload"
+    assert server.handler_results == [(b"POST /start HTTP/1.1\r\n", expected), (b"POST /target HTTP/1.1\r\n", expected)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("compressed", (False, True))
+async def test_async_redirect_with_pipe(compressed):
+    server = Server.text_response_server(
+        "HTTP/1.1 307 Temporary Redirect\r\nLocation: /target\r\nContent-Length: 0\r\n\r\n", request_timeout=0.1
+    )
+    reader, writer = os.pipe()
+    with os.fdopen(writer, "wb") as out:
+        out.write(gzip.compress(b"payload") if compressed else b"payload")
+    with os.fdopen(reader, "rb") as pipe:
+        # Buffer the input so the pipe's remaining size cannot be mistaken for the decoded length.
+        pipe.peek(1)
+        # Only gzip can report its position. Neither stream can rewind the pipe.
+        with gzip.GzipFile(fileobj=pipe) if compressed else pipe as stream:
+            fp = aiofiles.threadpool.wrap(stream)
+            message = "error occurred when rewinding" if compressed else "Unable to rewind"
+            with server as (host, port), pytest.raises(UnrewindableBodyError, match=message):
+                await niquests.apost(f"http://{host}:{port}/", data=fp)
+    assert b"payload" in server.handler_results[0]
+
+
+@pytest.mark.asyncio
+async def test_async_redirect_replaces_then_inherits_fragment(httpbin):
+    target = httpbin("relative-redirect/1").split(":", 1)[1] + "#new"
+    r = await niquests.aget(httpbin("redirect-to") + "#old", params={"url": target})
+    assert [hop.url for hop in r.history[1:]] == [httpbin("relative-redirect/1") + "#new"]
+    assert r.url == httpbin("get") + "#new"
+
+
+@pytest.mark.asyncio
+async def test_async_redirect_with_invalid_gzip(httpbin):
+    response = f"HTTP/1.1 302 Found\r\nLocation: {httpbin('get')}\r\nContent-Encoding: gzip\r\nContent-Length: 3\r\n\r\nbad"
+    with Server.text_response_server(response, request_timeout=0.1) as (host, port):
+        r = await niquests.aget(f"http://{host}:{port}/")
+    assert [hop.status_code for hop in r.history] == [302]
+    assert r.status_code == 200
+    assert r.url == httpbin("get")
+
+
+@pytest.mark.asyncio
+async def test_async_redirect_limit(httpbin):
+    async with AsyncSession() as s:
+        s.max_redirects = 1
+        with pytest.raises(TooManyRedirects) as caught:
+            await s.get(httpbin("relative-redirect/2"))
+        assert caught.value.response.url == httpbin("relative-redirect/1")
+        assert len(caught.value.response.history) == 1
 
 
 @pytest.mark.asyncio
@@ -496,6 +583,16 @@ class TestAsyncWithMultiplex:
             assert resp.lazy
             with pytest.raises(TooManyRedirects):
                 await s.gather()
+
+    async def test_redirect_from_http1_to_http2(self):
+        async with AsyncSession(multiplexed=True, disable_http3=True, **self.session_kwargs) as s:
+            target = f"{self.httpbin.https_url}/get"
+            resp = await s.get(f"{self.httpbin.http_url}/redirect-to", params={"url": target})
+            assert not resp.lazy
+            assert resp.status_code == 200
+            assert resp.url == target
+            assert resp.history[0].http_version == 11
+            assert resp.http_version == 20
 
     async def test_gather_redirect_to_http1(self):
         async with AsyncSession(multiplexed=True, **self.session_kwargs) as s:

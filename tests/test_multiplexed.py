@@ -195,6 +195,16 @@ class TestMultiplexed:
             with pytest.raises(TooManyRedirects):
                 s.gather()
 
+    def test_redirect_from_http1_to_http2(self):
+        with Session(multiplexed=True, disable_http3=True, **self.session_kwargs) as s:
+            target = f"{self.httpbin.https_url}/get"
+            resp = s.get(f"{self.httpbin.http_url}/redirect-to", params={"url": target})
+            assert not resp.lazy
+            assert resp.status_code == 200
+            assert resp.url == target
+            assert resp.history[0].http_version == 11
+            assert resp.http_version == 20
+
     def test_gather_redirect_to_http1(self):
         with Session(multiplexed=True, **self.session_kwargs) as s:
             resp = s.get(f"{self.httpbin.https_url}/redirect-to", params={"url": f"{self.httpbin.http_url}/get"})

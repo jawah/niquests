@@ -40,6 +40,7 @@ from niquests.exceptions import (
     ConnectionError,
     ConnectTimeout,
     ContentDecodingError,
+    HTTPError,
     InvalidHeader,
     InvalidProxyURL,
     InvalidSchema,
@@ -417,6 +418,26 @@ class TestRequests:
         assert len(r.history) > 0
         assert r.history[0].request.url == httpbin("redirect-to?url=get") + fragment
         assert r.url == httpbin("get") + fragment
+
+    @pytest.mark.parametrize("location", (b"/caf\xe9", b"/caf\xc3\xa9"))
+    def test_redirect_location_encoding(self, location):
+        def handler(sock):
+            with sock.makefile("rb") as stream:
+                stream.readline()
+                parse_headers(stream)
+            sock.sendall(b"HTTP/1.1 302 Found\r\nLocation: " + location + b"\r\nContent-Length: 0\r\n\r\n")
+
+        with Server(handler) as (host, port):
+            r = niquests.get(f"http://{host}:{port}/", allow_redirects=False)
+        assert r.next.url == f"http://{host}:{port}/caf%C3%A9"
+
+    def test_redirect_location_unreadable_bytes(self):
+        r = niquests.Response()
+        r.status_code = 302
+        r.headers["Location"] = b"/\xff"
+        with Session() as s, pytest.raises(HTTPError, match="unreadable") as caught:
+            s.get_redirect_target(r)
+        assert isinstance(caught.value.__cause__, UnicodeDecodeError)
 
     def test_HTTP_200_OK_GET_WITH_PARAMS(self, httpbin):
         heads = {"User-agent": "Mozilla/5.0"}
@@ -944,6 +965,31 @@ class TestRequests:
             s.headers["Authorization"] = "SHOULD DISCARD NETRC!"
             r = s.get(url)
             assert r.status_code == 401
+        finally:
+            niquests.utils.get_netrc_auth.cache_clear()
+
+    @pytest.mark.parametrize("trust_env", (True, False))
+    def test_redirect_credentials(self, httpbin, tmp_path, monkeypatch, trust_env):
+        target = httpbin("headers")
+        netrc = tmp_path / ".netrc"
+        netrc.write_text(f"machine {urlparse(target).hostname} login target password secret\n")
+        monkeypatch.setenv("NETRC", str(netrc))
+        niquests.utils.get_netrc_auth.cache_clear()
+        try:
+            with Session() as s:
+                s.trust_env = trust_env
+                r = s.get(
+                    httpbin("redirect-to").replace("127.0.0.1", "localhost"),
+                    params={"url": target},
+                    auth=("source", "secret"),
+                    headers={"Proxy-Authorization": "Basic cHJveHk6cGFzcw=="},
+                )
+            original = r.history[0].request.headers
+            assert original["Authorization"] == _basic_auth_str("source", "secret")
+            assert "Proxy-Authorization" in original
+            headers = r.json()["headers"]
+            assert "Proxy-Authorization" not in headers
+            assert headers.get("Authorization") == (_basic_auth_str("target", "secret") if trust_env else None)
         finally:
             niquests.utils.get_netrc_auth.cache_clear()
 
