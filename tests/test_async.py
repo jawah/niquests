@@ -11,9 +11,9 @@ import pytest
 from aiofiles.tempfile import NamedTemporaryFile
 
 import niquests
-from niquests import AsyncResponse, AsyncSession, Request, Response
+from niquests import AsyncResponse, AsyncSession, Request, Response, RetryConfiguration
 from niquests.auth import AsyncHTTPDigestAuth
-from niquests.exceptions import MultiplexingError
+from niquests.exceptions import MultiplexingError, ReadTimeout, RetryError, TooManyRedirects
 
 
 @pytest.mark.asyncio
@@ -358,6 +358,150 @@ class TestAsyncWithMultiplex:
             assert resp.status_code == 200
             assert len(resp.history) == 3
             assert all(isinstance(_, Response) for _ in resp.history)
+
+    async def test_gather_selected_responses(self):
+        async with AsyncSession(multiplexed=True, **self.session_kwargs) as s:
+            first = await s.get(f"{self.httpbin.https_url}/status/201")
+            second = await s.get(f"{self.httpbin.https_url}/status/202")
+            third = await s.get(f"{self.httpbin.https_url}/status/204")
+
+            await s.gather(second, first, max_fetch=1)
+            assert first.lazy and third.lazy
+            assert not second.lazy
+            assert second.status_code == 202
+
+            await s.gather(second, first)
+            assert not first.lazy
+            assert first.status_code == 201
+            assert third.lazy
+
+            await s.gather(max_fetch=1)
+            assert not third.lazy
+            assert third.status_code == 204
+
+    async def test_gather_another_sessions_response(self):
+        kwargs = dict(multiplexed=True, **self.session_kwargs)
+        async with AsyncSession(**kwargs) as s, AsyncSession(**kwargs) as other:
+            first = await s.get(f"{self.httpbin.https_url}/status/201")
+            second = await other.get(f"{self.httpbin.https_url}/status/202")
+
+            with pytest.raises(MultiplexingError):
+                await s.gather(second)
+            assert first.lazy and second.lazy
+
+            await s.gather(first)
+            await other.gather(second)
+            assert first.status_code == 201
+            assert second.status_code == 202
+
+    @pytest.mark.parametrize("targeted, total", [(True, 1), (False, 0)])
+    async def test_gather_status_retry_exhausted(self, targeted, total):
+        retries = RetryConfiguration(total=total, status_forcelist=[503])
+        async with AsyncSession(multiplexed=True, retries=retries, **self.session_kwargs) as s:
+            resp = await s.get(f"{self.httpbin.https_url}/status/503")
+            assert resp.lazy
+            with pytest.raises(RetryError, match="503"):
+                if targeted:
+                    await s.gather(resp)
+                else:
+                    await s.gather()
+
+    async def test_gather_read_timeout(self):
+        async with AsyncSession(multiplexed=True, retries=False, **self.session_kwargs) as s:
+            resp = await s.get(f"{self.httpbin.https_url}/delay/2", timeout=(5, 0.25))
+            assert resp.lazy
+            with pytest.raises(ReadTimeout):
+                await s.gather(resp)
+
+    @pytest.mark.parametrize("targeted", (True, False))
+    async def test_gather_limited_redirect(self, targeted):
+        seen = []
+
+        async def record(response, **kwargs):
+            seen.append(response)
+
+        async with AsyncSession(multiplexed=True, **self.session_kwargs) as s:
+            resp = await s.get(f"{self.httpbin.https_url}/redirect/2", hooks={"response": [record]})
+            if targeted:
+                other = await s.get(f"{self.httpbin.https_url}/status/204")
+                await s.gather(resp, other, max_fetch=1)
+            else:
+                await s.gather(max_fetch=1)
+
+            assert not resp.lazy
+            assert resp.status_code == 200
+            assert [r.status_code for r in seen] == [302, 302, 200]
+            assert seen == [*resp.history, resp]
+            assert resp.json()["url"].endswith("/get")
+            if targeted:
+                assert other.lazy
+                await s.gather(other)
+                assert other.status_code == 204
+
+    async def test_multiplexed_redirect_hooks(self):
+        seen = []
+
+        async def record(response, **kwargs):
+            seen.append((response.status_code, response.url))
+
+        async with AsyncSession(multiplexed=True, **self.session_kwargs) as s:
+            resp = await s.get(f"{self.httpbin.https_url}/redirect/1", stream=True, hooks={"response": [record]})
+            await s.gather()
+            assert seen == [(302, f"{self.httpbin.https_url}/redirect/1"), (200, f"{self.httpbin.https_url}/get")]
+            assert not resp._content_consumed
+            assert await resp.json()
+
+    async def test_redirect_hook_can_stop_redirect(self):
+        async def stop_redirect(response, **kwargs):
+            response.headers.pop("location")
+
+        async with AsyncSession(multiplexed=True, **self.session_kwargs) as s:
+            resp = await s.get(f"{self.httpbin.https_url}/redirect/1", hooks={"response": [stop_redirect]})
+            await s.gather()
+            assert resp.status_code == 302
+            assert not resp.is_redirect
+            assert not resp.history
+            assert not isinstance(resp, AsyncResponse)
+
+    async def test_multiplexed_hook_redirect_cookies(self):
+        async with AsyncSession(**self.session_kwargs) as other:
+
+            async def follow_redirect(response, **kwargs):
+                return await other.get(response.headers["location"])
+
+            async with AsyncSession(multiplexed=True, **self.session_kwargs) as s:
+                resp = await s.get(
+                    f"{self.httpbin.https_url}/redirect-to",
+                    params={"url": f"{self.httpbin.https_url}/cookies/set?hello=world"},
+                    hooks={"response": [follow_redirect]},
+                )
+                await s.gather(resp)
+                assert resp.status_code == 200
+                assert len(resp.history) == 1
+                assert s.cookies["hello"] == "world"
+                assert resp.json()["cookies"]["hello"] == "world"
+
+    async def test_gather_redirect_disabled(self):
+        async with AsyncSession(multiplexed=True, **self.session_kwargs) as s:
+            resp = await s.get(f"{self.httpbin.https_url}/redirect/1", allow_redirects=False)
+            await s.gather(resp)
+            assert resp.status_code == 302
+            assert not resp.history
+            assert resp.next.url == f"{self.httpbin.https_url}/get"
+
+    async def test_gather_redirect_limit(self):
+        async with AsyncSession(multiplexed=True, **self.session_kwargs) as s:
+            s.max_redirects = 1
+            resp = await s.get(f"{self.httpbin.https_url}/redirect/3")
+            assert resp.lazy
+            with pytest.raises(TooManyRedirects):
+                await s.gather()
+
+    async def test_gather_redirect_to_http1(self):
+        async with AsyncSession(multiplexed=True, **self.session_kwargs) as s:
+            resp = await s.get(f"{self.httpbin.https_url}/redirect-to", params={"url": f"{self.httpbin.http_url}/get"})
+            with pytest.raises(MultiplexingError, match="non-multiplexed"):
+                await s.gather(resp)
 
     async def test_lazy_response_pickling(self):
         async with AsyncSession(multiplexed=True, **self.session_kwargs) as s:

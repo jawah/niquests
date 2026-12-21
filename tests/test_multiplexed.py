@@ -4,7 +4,8 @@ import pickle
 
 import pytest
 
-from niquests import Session
+from niquests import RetryConfiguration, Session
+from niquests.exceptions import MultiplexingError, ReadTimeout, RetryError, TooManyRedirects
 
 
 @pytest.mark.usefixtures("requires_traefik_tls")
@@ -56,6 +57,149 @@ class TestMultiplexed:
             assert resp.lazy
 
             assert resp.status_code == 200
+
+    def test_gather_selected_responses(self):
+        with Session(multiplexed=True, **self.session_kwargs) as s:
+            first = s.get(f"{self.httpbin.https_url}/status/201")
+            second = s.get(f"{self.httpbin.https_url}/status/202")
+            third = s.get(f"{self.httpbin.https_url}/status/204")
+
+            s.gather(second, first, max_fetch=1)
+            assert first.lazy and third.lazy
+            assert not second.lazy
+            assert second.status_code == 202
+
+            s.gather(second, first)
+            assert not first.lazy
+            assert first.status_code == 201
+            assert third.lazy
+
+            s.gather(max_fetch=1)
+            assert not third.lazy
+            assert third.status_code == 204
+
+    def test_gather_another_sessions_response(self):
+        kwargs = dict(multiplexed=True, **self.session_kwargs)
+        with Session(**kwargs) as s, Session(**kwargs) as other:
+            first = s.get(f"{self.httpbin.https_url}/status/201")
+            second = other.get(f"{self.httpbin.https_url}/status/202")
+
+            with pytest.raises(MultiplexingError):
+                s.gather(second)
+            assert first.lazy and second.lazy
+
+            s.gather(first)
+            other.gather(second)
+            assert first.status_code == 201
+            assert second.status_code == 202
+
+    @pytest.mark.parametrize("targeted, total", [(True, 1), (False, 0)])
+    def test_gather_status_retry_exhausted(self, targeted, total):
+        retries = RetryConfiguration(total=total, status_forcelist=[503])
+        with Session(multiplexed=True, retries=retries, **self.session_kwargs) as s:
+            resp = s.get(f"{self.httpbin.https_url}/status/503")
+            assert resp.lazy
+            with pytest.raises(RetryError, match="503"):
+                if targeted:
+                    s.gather(resp)
+                else:
+                    s.gather()
+
+    def test_gather_read_timeout(self):
+        with Session(multiplexed=True, retries=False, **self.session_kwargs) as s:
+            resp = s.get(f"{self.httpbin.https_url}/delay/2", timeout=(5, 0.25))
+            assert resp.lazy
+            with pytest.raises(ReadTimeout):
+                s.gather(resp)
+
+    @pytest.mark.parametrize("targeted", (True, False))
+    def test_gather_limited_redirect(self, targeted):
+        seen = []
+
+        def record(response, **kwargs):
+            seen.append(response)
+
+        with Session(multiplexed=True, **self.session_kwargs) as s:
+            resp = s.get(f"{self.httpbin.https_url}/redirect/2", hooks={"response": [record]})
+            if targeted:
+                other = s.get(f"{self.httpbin.https_url}/status/204")
+                s.gather(resp, other, max_fetch=1)
+            else:
+                s.gather(max_fetch=1)
+
+            assert not resp.lazy
+            assert resp.status_code == 200
+            assert [r.status_code for r in seen] == [302, 302, 200]
+            assert seen == [*resp.history, resp]
+            assert resp.json()["url"].endswith("/get")
+            if targeted:
+                assert other.lazy
+                s.gather(other)
+                assert other.status_code == 204
+
+    def test_multiplexed_redirect_hooks(self):
+        seen = []
+
+        def record(response, **kwargs):
+            seen.append((response.status_code, response.url))
+
+        with Session(multiplexed=True, **self.session_kwargs) as s:
+            resp = s.get(f"{self.httpbin.https_url}/redirect/1", stream=True, hooks={"response": [record]})
+            s.gather()
+            assert seen == [(302, f"{self.httpbin.https_url}/redirect/1"), (200, f"{self.httpbin.https_url}/get")]
+            assert not resp._content_consumed
+            assert resp.json()
+
+    def test_redirect_hook_can_stop_redirect(self):
+        def stop_redirect(response, **kwargs):
+            response.headers.pop("location")
+
+        with Session(multiplexed=True, **self.session_kwargs) as s:
+            resp = s.get(f"{self.httpbin.https_url}/redirect/1", hooks={"response": [stop_redirect]})
+            s.gather()
+            assert resp.status_code == 302
+            assert not resp.is_redirect
+            assert not resp.history
+
+    def test_multiplexed_hook_redirect_cookies(self):
+        with Session(**self.session_kwargs) as other:
+
+            def follow_redirect(response, **kwargs):
+                return other.get(response.headers["location"])
+
+            with Session(multiplexed=True, **self.session_kwargs) as s:
+                resp = s.get(
+                    f"{self.httpbin.https_url}/redirect-to",
+                    params={"url": f"{self.httpbin.https_url}/cookies/set?hello=world"},
+                    hooks={"response": [follow_redirect]},
+                )
+                s.gather(resp)
+                assert resp.status_code == 200
+                assert len(resp.history) == 1
+                assert s.cookies["hello"] == "world"
+                assert resp.json()["cookies"]["hello"] == "world"
+
+    def test_gather_redirect_disabled(self):
+        with Session(multiplexed=True, **self.session_kwargs) as s:
+            resp = s.get(f"{self.httpbin.https_url}/redirect/1", allow_redirects=False)
+            s.gather(resp)
+            assert resp.status_code == 302
+            assert not resp.history
+            assert resp.next.url == f"{self.httpbin.https_url}/get"
+
+    def test_gather_redirect_limit(self):
+        with Session(multiplexed=True, **self.session_kwargs) as s:
+            s.max_redirects = 1
+            resp = s.get(f"{self.httpbin.https_url}/redirect/3")
+            assert resp.lazy
+            with pytest.raises(TooManyRedirects):
+                s.gather()
+
+    def test_gather_redirect_to_http1(self):
+        with Session(multiplexed=True, **self.session_kwargs) as s:
+            resp = s.get(f"{self.httpbin.https_url}/redirect-to", params={"url": f"{self.httpbin.http_url}/get"})
+            with pytest.raises(MultiplexingError, match="non-multiplexed"):
+                s.gather(resp)
 
     def test_lazy_response_pickling(self):
         with Session(multiplexed=True, **self.session_kwargs) as s:

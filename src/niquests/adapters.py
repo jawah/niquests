@@ -1014,14 +1014,20 @@ class HTTPAdapter(BaseAdapter):
         redirect_count: int = response._promise.get_parameter("niquests_redirect_count")  # type: ignore[assignment]
         kwargs: typing.MutableMapping[str, typing.Any] = response._promise.get_parameter("niquests_kwargs")  # type: ignore[assignment]
 
-        # This mark the response as no longer "lazy"
-        response.raw = low_resp
-        response_promise = response._promise
-        del response._promise
-
-        req = response.request
+        pending = response
+        response_promise = pending._promise
+        del pending._promise
+        req = pending.request
         assert req is not None
 
+        # The caller keeps the same placeholder until the final response.
+        # Each redirect needs its own object for hooks and history.
+        if allow_redirects and low_resp.get_redirect_location():
+            response = Response()
+            response.request = req
+            response.connection = self  # type: ignore[attr-defined]
+
+        response.raw = low_resp
         # Total elapsed time of the request (approximately)
         elapsed = preferred_clock() - start
         response.elapsed = timedelta(seconds=elapsed)
@@ -1050,8 +1056,17 @@ class HTTPAdapter(BaseAdapter):
             k: v for k, v in response_promise._parameters.items() if k.startswith("niquests_") and k != "niquests_response"
         }
 
+        # Response manipulation hooks
+        response = dispatch_hook("response", hooks, response, **kwargs)  # type: ignore[arg-type]
+
+        if response.history:
+            # If the hooks create history then we want those cookies too
+            for sub_resp in response.history:
+                if allow_incoming_cookies:
+                    extract_cookies_to_jar(session_cookies, sub_resp.request, sub_resp.raw)
+
         if allow_redirects:
-            next_request = response._resolve_redirect(response, req)
+            next_request = pending._resolve_redirect(response, req)
             redirect_count += 1
 
             if redirect_count > max_redirect + 1:
@@ -1117,83 +1132,29 @@ class HTTPAdapter(BaseAdapter):
                     )
 
                 next_request.conn_info = _deepcopy_ci(next_request.conn_info)
-                next_promise._resolve_redirect = response._resolve_redirect
-
-                if "niquests_origin_response" not in promise_ctx_backup:
-                    promise_ctx_backup["niquests_origin_response"] = response
-
-                promise_ctx_backup["niquests_origin_response"].history.append(next_promise)
-
+                promise_ctx_backup.setdefault("niquests_history", []).append(response)
                 promise_ctx_backup["niquests_start"] = preferred_clock()
                 promise_ctx_backup["niquests_redirect_count"] = redirect_count
+                promise_ctx_backup["niquests_response"] = pending
+                pending.request = next_request
+                pending._promise = next_promise._promise
+                pending._promise.update_parameters(promise_ctx_backup)
 
-                for k, v in promise_ctx_backup.items():
-                    next_promise._promise.set_parameter(k, v)
-
-                return next_promise
+                return pending
         else:
-            response._next = response._resolve_redirect(response, req)  # type: ignore[assignment]
+            response._next = pending._resolve_redirect(response, req)  # type: ignore[assignment]
 
-        del response._resolve_redirect
-        # In case we handled redirects in a multiplexed connection, we shall reorder history
-        # and do a swap.
-        if "niquests_origin_response" in promise_ctx_backup:
-            origin_response: Response = promise_ctx_backup["niquests_origin_response"]
-            leaf_response: Response = origin_response.history[-1]
+        del pending._resolve_redirect
+        if "niquests_history" in promise_ctx_backup:
+            response.history = promise_ctx_backup["niquests_history"] + response.history
 
-            origin_response.history.pop()
-
-            origin_response._content = False
-            origin_response._content_consumed = False
-
-            origin_response.status_code, leaf_response.status_code = (
-                leaf_response.status_code,
-                origin_response.status_code,
-            )
-            origin_response.headers, leaf_response.headers = (
-                leaf_response.headers,
-                origin_response.headers,
-            )
-            origin_response.encoding, leaf_response.encoding = (
-                leaf_response.encoding,
-                origin_response.encoding,
-            )
-            origin_response.raw, leaf_response.raw = (
-                leaf_response.raw,
-                origin_response.raw,
-            )
-            origin_response.reason, leaf_response.reason = (
-                leaf_response.reason,
-                origin_response.reason,
-            )
-            origin_response.url, leaf_response.url = (
-                leaf_response.url,
-                origin_response.url,
-            )
-            origin_response.elapsed, leaf_response.elapsed = (
-                leaf_response.elapsed,
-                origin_response.elapsed,
-            )
-            origin_response.request, leaf_response.request = (
-                leaf_response.request,
-                origin_response.request,
-            )
-
-            origin_response.history = [leaf_response] + origin_response.history
-
-        # Response manipulation hooks
-        response = dispatch_hook("response", hooks, response, **kwargs)  # type: ignore[arg-type]
-
-        if response.history:
-            # If the hooks create history then we want those cookies too
-            for sub_resp in response.history:
-                if allow_incoming_cookies:
-                    extract_cookies_to_jar(session_cookies, sub_resp.request, sub_resp.raw)
+        if response is not pending:
+            # A hook may have replaced the response or stopped a redirect.
+            vars(pending).update(vars(response))
 
         if not stream:
-            if response.extension is None:
-                response.content
-
+            if pending.extension is None:
+                pending.content
         return None
 
     def gather(self, *responses: Response, max_fetch: int | None = None) -> None:
@@ -1268,14 +1229,16 @@ class HTTPAdapter(BaseAdapter):
                 if response is None:
                     continue
 
-                self._future_handler(response, low_resp)
+                next_resp = self._future_handler(response, low_resp)
+                if next_resp is not None and max_fetch is not None:
+                    self.gather(next_resp)
         else:
             still_redirects = []
 
             # ...Or we have a list on which we should focus.
             for response in responses:
                 if max_fetch is not None and max_fetch == 0:
-                    return
+                    break
 
                 req = response.request
 
@@ -2126,14 +2089,20 @@ class AsyncHTTPAdapter(AsyncBaseAdapter):
         redirect_count: int = response._promise.get_parameter("niquests_redirect_count")  # type: ignore[assignment]
         kwargs: typing.MutableMapping[str, typing.Any] = response._promise.get_parameter("niquests_kwargs")  # type: ignore[assignment]
 
-        # This mark the response as no longer "lazy"
-        response.raw = low_resp
-        response_promise = response._promise
-        del response._promise
-
-        req = response.request
+        pending = response
+        response_promise = pending._promise
+        del pending._promise
+        req = pending.request
         assert req is not None
 
+        # The caller keeps the same placeholder until the final response.
+        # Each redirect needs its own object for hooks and history.
+        if allow_redirects and low_resp.get_redirect_location():
+            response = AsyncResponse()
+            response.request = req
+            response.connection = self  # type: ignore[attr-defined]
+
+        response.raw = low_resp
         # Total elapsed time of the request (approximately)
         elapsed = preferred_clock() - start
         response.elapsed = timedelta(seconds=elapsed)
@@ -2162,8 +2131,17 @@ class AsyncHTTPAdapter(AsyncBaseAdapter):
             k: v for k, v in response_promise._parameters.items() if k.startswith("niquests_") and k != "niquests_response"
         }
 
+        # Response manipulation hooks
+        response = await async_dispatch_hook("response", hooks, response, **kwargs)  # type: ignore[arg-type]
+
+        if response.history:
+            # If the hooks create history then we want those cookies too
+            for sub_resp in response.history:
+                if allow_incoming_cookies:
+                    extract_cookies_to_jar(session_cookies, sub_resp.request, sub_resp.raw)
+
         if allow_redirects:
-            next_request = await response._resolve_redirect(response, req)
+            next_request = await pending._resolve_redirect(response, req)
             redirect_count += 1
 
             if redirect_count > max_redirect + 1:
@@ -2233,84 +2211,33 @@ class AsyncHTTPAdapter(AsyncBaseAdapter):
                     )
 
                 next_request.conn_info = _deepcopy_ci(next_request.conn_info)
-                next_promise._resolve_redirect = response._resolve_redirect
-
-                if "niquests_origin_response" not in promise_ctx_backup:
-                    promise_ctx_backup["niquests_origin_response"] = response
-
-                promise_ctx_backup["niquests_origin_response"].history.append(next_promise)
-
+                _swap_context(response)
+                promise_ctx_backup.setdefault("niquests_history", []).append(response)
                 promise_ctx_backup["niquests_start"] = preferred_clock()
                 promise_ctx_backup["niquests_redirect_count"] = redirect_count
+                promise_ctx_backup["niquests_response"] = pending
+                pending.request = next_request
+                pending._promise = next_promise._promise
+                pending._promise.update_parameters(promise_ctx_backup)
+                if not stream:
+                    _swap_context(pending)
 
-                for k, v in promise_ctx_backup.items():
-                    next_promise._promise.set_parameter(k, v)
-
-                return next_promise
+                return pending
         else:
-            response._next = await response._resolve_redirect(response, req)  # type: ignore[assignment]
+            response._next = await pending._resolve_redirect(response, req)  # type: ignore[assignment]
 
-        del response._resolve_redirect
-        # In case we handled redirects in a multiplexed connection, we shall reorder history
-        # and do a swap.
-        if "niquests_origin_response" in promise_ctx_backup:
-            origin_response: Response = promise_ctx_backup["niquests_origin_response"]
-            leaf_response: Response = origin_response.history[-1]
+        del pending._resolve_redirect
+        if "niquests_history" in promise_ctx_backup:
+            response.history = promise_ctx_backup["niquests_history"] + response.history
 
-            origin_response.history.pop()
-
-            origin_response._content = False
-            origin_response._content_consumed = False
-
-            origin_response.status_code, leaf_response.status_code = (
-                leaf_response.status_code,
-                origin_response.status_code,
-            )
-            origin_response.headers, leaf_response.headers = (
-                leaf_response.headers,
-                origin_response.headers,
-            )
-            origin_response.encoding, leaf_response.encoding = (
-                leaf_response.encoding,
-                origin_response.encoding,
-            )
-            origin_response.raw, leaf_response.raw = (
-                leaf_response.raw,
-                origin_response.raw,
-            )
-            origin_response.reason, leaf_response.reason = (
-                leaf_response.reason,
-                origin_response.reason,
-            )
-            origin_response.url, leaf_response.url = (
-                leaf_response.url,
-                origin_response.url,
-            )
-            origin_response.elapsed, leaf_response.elapsed = (
-                leaf_response.elapsed,
-                origin_response.elapsed,
-            )
-            origin_response.request, leaf_response.request = (
-                leaf_response.request,
-                origin_response.request,
-            )
-
-            origin_response.history = [leaf_response] + origin_response.history
-
-        # Response manipulation hooks
-        response = await async_dispatch_hook("response", hooks, response, **kwargs)  # type: ignore[arg-type]
-
-        if response.history:
-            # If the hooks create history then we want those cookies too
-            for sub_resp in response.history:
-                if allow_incoming_cookies:
-                    extract_cookies_to_jar(session_cookies, sub_resp.request, sub_resp.raw)
+        if response is not pending:
+            # A hook may have replaced the response or stopped a redirect.
+            vars(pending).update(vars(response))
 
         if not stream:
-            if response.extension is None:
-                await response.content  # type: ignore[misc]
-            _swap_context(response)
-
+            if pending.extension is None:
+                await pending.content  # type: ignore[misc]
+            _swap_context(pending)
         return None
 
     async def gather(self, *responses: Response | AsyncResponse, max_fetch: int | None = None) -> None:
@@ -2390,14 +2317,16 @@ class AsyncHTTPAdapter(AsyncBaseAdapter):
                 if response is None:
                     continue
 
-                await self._future_handler(response, low_resp)
+                next_resp = await self._future_handler(response, low_resp)
+                if next_resp is not None and max_fetch is not None:
+                    await self.gather(next_resp)
         else:
             still_redirects = []
 
             # ...Or we have a list on which we should focus.
             for response in responses:
                 if max_fetch is not None and max_fetch == 0:
-                    return
+                    break
 
                 req = response.request
 
