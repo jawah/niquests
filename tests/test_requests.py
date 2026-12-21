@@ -719,6 +719,10 @@ class TestRequests:
         s = niquests.Session(auth=init_auth)
         assert s.auth == expected_auth
 
+    def test_invalid_auth_tuple(self):
+        with pytest.raises(ValueError, match="unsupported tuple"):
+            niquests.Request("GET", "https://example.test/", auth=("user",)).prepare()
+
     @pytest.mark.parametrize(
         "init_auth, expected_auth",
         [
@@ -952,6 +956,20 @@ class TestRequests:
         request = proxy.handler_results[0]
         assert request.startswith(b"GET http://example.test/resource HTTP/1.1\r\n")
         assert b"\r\nProxy-Authorization: Basic dXNlcjpwYXNz\r\n" in request
+        assert b"\r\nAuthorization:" not in request
+
+    @pytest.mark.asyncio
+    async def test_async_http_proxy_auth(self):
+        proxy = Server.basic_response_server(request_timeout=0.1)
+        with proxy as (host, port):
+            async with niquests.AsyncSession(timeout=5) as session:
+                session.trust_env = False
+                proxies = {"http": f"http://user:p%40ss@{host}:{port}"}
+                r = await session.get("http://example.test/resource", proxies=proxies)
+        assert r.status_code == 200
+        request = proxy.handler_results[0]
+        assert request.startswith(b"GET http://example.test/resource HTTP/1.1\r\n")
+        assert b"\r\nProxy-Authorization: Basic dXNlcjpwQHNz\r\n" in request
         assert b"\r\nAuthorization:" not in request
 
     def test_proxy_authorization_preserved_on_request(self, httpbin):

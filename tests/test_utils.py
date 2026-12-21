@@ -872,7 +872,8 @@ def test_should_bypass_proxies_win_registry(url, expected, override, monkeypatch
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Test only on Windows")
-def test_should_bypass_proxies_win_registry_bad_values(monkeypatch, clean_cache_proxies):
+@pytest.mark.parametrize("proxy_enable", ["", ["1"]], ids=["empty-string", "multi-string"])
+def test_should_bypass_proxies_win_registry_bad_values(proxy_enable, monkeypatch, clean_cache_proxies):
     """Tests for function should_bypass_proxies to check if proxy
     can be bypassed or not with Windows invalid registry settings.
     """
@@ -890,15 +891,15 @@ def test_should_bypass_proxies_win_registry_bad_values(monkeypatch, clean_cache_
     def QueryValueEx(key, value_name):
         if key is ie_settings:
             if value_name == "ProxyEnable":
-                # Invalid response; Should be an int or int-y value
-                return [""]
+                # Neither an empty REG_SZ nor a REG_MULTI_SZ is a valid enable flag.
+                return [proxy_enable]
             elif value_name == "ProxyOverride":
                 return ["192.168.*;127.0.0.1;localhost.localdomain;172.16.1.1"]
 
-    monkeypatch.setenv("http_proxy", "")
-    monkeypatch.setenv("https_proxy", "")
-    monkeypatch.setenv("no_proxy", "")
-    monkeypatch.setenv("NO_PROXY", "")
+    # Environment proxies take precedence over the registry.
+    for name in list(os.environ):
+        if name.lower().endswith("_proxy"):
+            monkeypatch.delenv(name)
     monkeypatch.setattr(winreg, "OpenKey", OpenKey)
     monkeypatch.setattr(winreg, "QueryValueEx", QueryValueEx)
     assert should_bypass_proxies("http://172.16.1.1/", None) is False

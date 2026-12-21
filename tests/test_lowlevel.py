@@ -737,6 +737,41 @@ def test_use_proxy_from_environment(httpbin, var, scheme):
         assert len(fake_proxy.handler_results[0]) > 0
 
 
+@pytest.mark.asyncio
+async def test_async_socks5_proxy_auth():
+    def read_field(stream):
+        return stream.read(stream.read(1)[0])
+
+    def handle(sock):
+        sock.settimeout(5)
+        with sock.makefile("rb") as stream:
+            version, methods = stream.read(1), read_field(stream)
+            sock.sendall(b"\x05\x02")  # Select username/password authentication.
+            auth = stream.read(1), read_field(stream), read_field(stream)
+            sock.sendall(b"\x01\x00")
+            connect = stream.read(4), read_field(stream), int.from_bytes(stream.read(2), "big")
+            sock.sendall(b"\x05\x00\x00\x01\x7f\x00\x00\x01\x00\x50")
+            request, headers = stream.readline(), parse_headers(stream)
+            sock.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+            return version, methods, auth, connect, request, headers
+
+    proxy = Server(handle)
+    with proxy as (host, port):
+        async with niquests.AsyncSession(timeout=5) as session:
+            session.trust_env = False
+            proxies = {"http": f"socks5h://user:p%40ss@{host}:{port}"}
+            response = await session.get("http://example.test/resource", proxies=proxies)
+
+    assert response.content == b"ok"
+    version, methods, auth, connect, request, headers = proxy.handler_results[0]
+    assert version == b"\x05" and 2 in methods
+    assert auth == (b"\x01", b"user", b"p@ss")
+    assert connect == (b"\x05\x01\x00\x03", b"example.test", 80)
+    assert request == b"GET /resource HTTP/1.1\r\n"
+    assert "Proxy-Authorization" not in headers
+    assert "Authorization" not in headers
+
+
 @pytest.mark.xfail(
     sys.version_info
     < (
@@ -1081,6 +1116,33 @@ async def test_async_tls_client_certificate(tls_server, client_cert):
     async with niquests.AsyncSession(verify=tls_server.ca, timeout=5) as session:
         r = await session.get(tls_server.url, cert=client_cert)
         assert r.headers.get("X-Client-Cert") == tls_server.fingerprint
+
+
+@pytest.fixture
+def client_cert_keys(tls_server):
+    cert = str(tls_server.directory / "client.pem")
+    return (cert, str(tls_server.directory / "encrypted.key"), "secret"), (cert, str(tls_server.directory / "client.key"))
+
+
+def test_tls_clear_key_password(tls_server, client_cert_keys):
+    encrypted, plain = client_cert_keys
+    with niquests.Session(verify=tls_server.ca, timeout=5) as session:
+        first = session.get(tls_server.url, cert=encrypted, headers={"Connection": "close"})
+        second = session.get(tls_server.url, cert=plain)
+        assert first.headers["X-Client-Cert"] == second.headers["X-Client-Cert"] == tls_server.fingerprint
+        pool = session.get_adapter(tls_server.url).get_connection(tls_server.url)
+        assert pool.key_password is None
+
+
+@pytest.mark.asyncio
+async def test_async_tls_clear_key_password(tls_server, client_cert_keys):
+    encrypted, plain = client_cert_keys
+    async with niquests.AsyncSession(verify=tls_server.ca, timeout=5) as session:
+        first = await session.get(tls_server.url, cert=encrypted, headers={"Connection": "close"})
+        second = await session.get(tls_server.url, cert=plain)
+        assert first.headers["X-Client-Cert"] == second.headers["X-Client-Cert"] == tls_server.fingerprint
+        pool = await session.get_adapter(tls_server.url).get_connection(tls_server.url)
+        assert pool.key_password is None
 
 
 @pytest.fixture
