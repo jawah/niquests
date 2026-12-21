@@ -11,6 +11,7 @@ from urllib.request import parse_http_list, parse_keqv_list
 
 import pytest
 from aiofiles.tempfile import NamedTemporaryFile
+from niquests.packages.urllib3.exceptions import SecurityWarning
 
 import niquests
 from tests.testserver.server import Server, consume_socket_content
@@ -1027,21 +1028,28 @@ async def test_async_tls_configuration(tls_server, tls_config, tls_backend_warni
         assert "GCM" in r.headers["X-Cipher"]
 
 
-def test_tls_busy_pool(tls_server):
+@pytest.fixture(params=["ca", "pin"])
+def initial_trust(tls_server, request):
+    if request.param == "pin":
+        return "sha1_" + hashlib.sha1(tls_server.der).hexdigest()
+    return tls_server.ca
+
+
+def test_tls_busy_pool(tls_server, initial_trust):
     pin = "sha256_" + hashlib.sha256(tls_server.der).hexdigest()
-    with niquests.Session(verify=tls_server.ca, timeout=5) as session:
+    with niquests.Session(verify=initial_trust, timeout=5) as session:
         with session.get(tls_server.url, stream=True) as first:
-            with pytest.warns(UserWarning, match="TLS verification changed"):
+            with pytest.warns(SecurityWarning, match=r"127\.0\.0\.1.*previous TLS settings.*separate session"):
                 assert session.get(tls_server.url, verify=pin).content == b"ok"
             assert first.content == b"ok"
 
 
 @pytest.mark.asyncio
-async def test_async_tls_busy_pool(tls_server):
+async def test_async_tls_busy_pool(tls_server, initial_trust):
     pin = "sha256_" + hashlib.sha256(tls_server.der).hexdigest()
-    async with niquests.AsyncSession(verify=tls_server.ca, timeout=5) as session:
+    async with niquests.AsyncSession(verify=initial_trust, timeout=5) as session:
         async with await session.get(tls_server.url, stream=True) as first:
-            with pytest.warns(UserWarning, match="TLS verification changed"):
+            with pytest.warns(SecurityWarning, match=r"127\.0\.0\.1.*previous TLS settings.*separate session"):
                 assert (await session.get(tls_server.url, verify=pin)).content == b"ok"
             assert await first.content == b"ok"
 

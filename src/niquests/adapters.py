@@ -89,6 +89,7 @@ from .packages.urllib3.exceptions import (
     ProtocolError,
     ReadTimeoutError,
     ResponseError,
+    SecurityWarning,
 )
 from .packages.urllib3.exceptions import (
     HTTPError as _HTTPError,
@@ -149,6 +150,11 @@ except ImportError:
 
 
 _TLS_SCHEMES = frozenset(("https", "sse", "wss"))
+_BUSY_POOL_TLS_WARNING = (
+    "Changing TLS settings for {host} while the connection pool is in use is unsupported. "
+    "This request may reuse a connection with the previous TLS settings or client certificate. "
+    "Use a separate session for different TLS settings."
+)
 
 
 def _split_client_pem(pem: str) -> tuple[str, str]:
@@ -606,7 +612,7 @@ class HTTPAdapter(BaseAdapter):
 
                     conn.cert_reqs = "CERT_REQUIRED"
                 else:
-                    if conn.cert_reqs != "CERT_NONE":
+                    if conn.cert_reqs != "CERT_NONE" or (conn.assert_fingerprint != assert_fingerprint and not conn.is_idle):
                         need_reboot_conn = True
 
                     conn.cert_reqs = "CERT_NONE"
@@ -672,10 +678,7 @@ class HTTPAdapter(BaseAdapter):
                 if conn.pool is not None and conn.pool.qsize():
                     conn.pool.clear()
             else:
-                warnings.warn(
-                    f"The TLS verification changed for {conn.host} but the connection isn't idle.",
-                    UserWarning,
-                )
+                warnings.warn(_BUSY_POOL_TLS_WARNING.format(host=conn.host), SecurityWarning)
 
     def build_response(self, req: PreparedRequest, resp: BaseHTTPResponse | ResponsePromise) -> Response:
         """Builds a :class:`Response <requests.Response>` object from a urllib3
@@ -1656,7 +1659,7 @@ class AsyncHTTPAdapter(AsyncBaseAdapter):
 
                     conn.cert_reqs = "CERT_REQUIRED"
                 else:
-                    if conn.cert_reqs != "CERT_NONE":
+                    if conn.cert_reqs != "CERT_NONE" or (conn.assert_fingerprint != assert_fingerprint and not conn.is_idle):
                         need_reboot_conn = True
 
                     conn.cert_reqs = "CERT_NONE"
@@ -1949,10 +1952,7 @@ class AsyncHTTPAdapter(AsyncBaseAdapter):
                         if conn.pool is not None and conn.pool.qsize():
                             await conn.pool.clear()
                     else:
-                        warnings.warn(
-                            f"The TLS verification changed for {conn.host} but the connection isn't idle.",
-                            UserWarning,
-                        )
+                        warnings.warn(_BUSY_POOL_TLS_WARNING.format(host=conn.host), SecurityWarning)
 
             url = self.request_url(request, proxies)
             self.add_headers(
