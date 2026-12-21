@@ -834,8 +834,8 @@ def select_proxy(url: str, proxies: typing.Mapping[str, str | None] | None) -> s
         else:
             parent_scheme = extension_class.scheme_to_http_scheme(maybe_extension_scheme)
 
-            proxy_keys.append(parent_scheme)
             proxy_keys.append(parent_scheme + "://" + urlparts.hostname)
+            proxy_keys.append(parent_scheme)
 
     proxy = None
     for proxy_key in proxy_keys:
@@ -976,14 +976,8 @@ def get_auth_from_url(url: str) -> tuple[str, str]:
     if not parsed.auth or ":" not in parsed.auth:
         return "", ""
 
-    username, password = tuple(parsed.auth.split(":", 1))
-
-    try:
-        auth = (unquote(username), unquote(password))  # type: ignore[arg-type]
-    except (AttributeError, TypeError):
-        auth = ("", "")
-
-    return auth
+    username, password = parsed.auth.split(":", 1)
+    return unquote(username), unquote(password)
 
 
 def urldefragauth(url: str) -> str:
@@ -1219,18 +1213,16 @@ def urljoin_safe(base: str, url: str) -> str:
     if not scheme or scheme in uses_relative:
         return urljoin(base, url)
 
+    # Check before joining so an explicit HTTPS target keeps its own scheme.
+    if urlparse(url).scheme:
+        return url
+
     # The scheme is always a literal prefix of ``base``; swap it for one that
     # urljoin understands.
     temp = "https" + base[len(scheme) :]
     joined = urljoin(temp, url)
 
-    # Only restore the scheme when the join produced a relative resolution.
-    # An absolute target (e.g. ``mailto:``, ``data:``) keeps its own scheme and
-    # must pass through untouched.
-    if joined.startswith("https://"):
-        return scheme + joined[len("https") :]
-
-    return joined
+    return scheme + joined[len("https") :]
 
 
 def is_ocsp_capable(conn_info: ConnectionInfo | None) -> bool:

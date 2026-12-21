@@ -696,6 +696,17 @@ class TestRequests:
         s = niquests.Session(headers=init_headers)
         assert s.headers == expected_headers
 
+    def test_default_request_headers(self, httpbin):
+        r = niquests.get(httpbin("headers"))
+        assert r.request.headers["Connection"] == "keep-alive"
+        if niquests.utils.BACKEND == "utls":
+            # Leave the choice of headers to the transport.
+            assert "User-Agent" not in r.request.headers
+            assert "Accept-Encoding" not in r.request.headers
+        else:
+            assert r.json()["headers"]["User-Agent"] == niquests.utils.default_user_agent()
+            assert r.json()["headers"]["Accept"] == "*/*"
+
     @pytest.mark.parametrize(
         "init_auth, expected_auth",
         [
@@ -915,6 +926,19 @@ class TestRequests:
             with pytest.raises(ProxyError):
                 session = niquests.Session()
                 session.request(method="GET", url=httpbin())
+
+    @pytest.mark.parametrize("per_host", [False, True])
+    def test_sse_implementation_uses_http_proxy(self, per_host):
+        proxy = Server.text_response_server(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 13\r\n\r\ndata: ready\n\n",
+            request_timeout=0.1,
+        )
+        with proxy as (host, port), niquests.Session() as s:
+            s.trust_env = False
+            proxy_url = f"http://{host}:{port}"
+            proxies = {"http": INVALID_PROXY, "http://example.test": proxy_url} if per_host else {"http": proxy_url}
+            with s.get("psse+native://example.test/events", proxies=proxies, timeout=5) as r:
+                assert r.extension.next_payload().data == "ready"
 
     def test_http_proxy_auth(self):
         proxy = Server.basic_response_server(request_timeout=0.1)

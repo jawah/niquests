@@ -5,13 +5,14 @@ import gzip
 import os
 import tarfile
 import urllib.parse
-from collections import deque
+from collections import OrderedDict, deque
 from http import cookiejar
 from io import BytesIO, StringIO
 from unittest import mock
 
 import pytest
 
+import niquests
 from niquests.cookies import RequestsCookieJar
 from niquests.exceptions import MissingSchema
 from niquests.structures import CaseInsensitiveDict
@@ -20,8 +21,11 @@ from niquests.utils import (
     _parse_content_type_header,
     add_dict_to_cookiejar,
     address_in_network,
+    atomic_open,
     compare_ipv6,
+    dict_from_cookiejar,
     dotted_netmask,
+    from_key_val_list,
     get_auth_from_url,
     get_encoding_from_headers,
     get_environ_proxies,
@@ -30,11 +34,14 @@ from niquests.utils import (
     getproxies_environment,
     guess_filename,
     guess_json_utf,
+    is_crl_capable,
     is_ipv4_address,
+    is_ocsp_capable,
     is_valid_cidr,
     iter_slices,
     parse_dict_header,
     parse_header_links,
+    parse_list_header,
     parse_scheme,
     prepend_scheme_if_needed,
     requote_uri,
@@ -46,6 +53,7 @@ from niquests.utils import (
     unquote_header_value,
     unquote_unreserved,
     urldefragauth,
+    urljoin_safe,
 )
 
 
@@ -158,6 +166,43 @@ class TestSuperLen:
         assert super_len(object()) == 0
 
 
+def test_atomic_open(tmp_path):
+    target = tmp_path / "data"
+    target.write_bytes(b"old")
+    with atomic_open(target) as f:
+        f.write(b"new")
+        f.flush()
+        assert target.read_bytes() == b"old"
+    assert target.read_bytes() == b"new"
+    assert list(tmp_path.iterdir()) == [target]
+
+
+def test_atomic_open_failed_write(tmp_path):
+    target = tmp_path / "data"
+    target.write_bytes(b"old")
+    with pytest.raises(TypeError):
+        with atomic_open(target) as f:
+            f.write(b"partial")
+            f.write("not bytes")
+    assert target.read_bytes() == b"old"
+    assert list(tmp_path.iterdir()) == [target]
+
+
+class TestFromKeyValList:
+    @pytest.mark.parametrize("value", ([("b", 1), ("a", 2)], (("b", 1), ("a", 2)), {"b": 1, "a": 2}))
+    def test_valid(self, value):
+        result = from_key_val_list(value)
+        assert isinstance(result, OrderedDict)
+        assert to_key_val_list(result) == [("b", 1), ("a", 2)]
+
+    def test_none(self):
+        assert from_key_val_list(None) is None
+
+    def test_invalid(self):
+        with pytest.raises(ValueError):
+            from_key_val_list("string")
+
+
 class TestToKeyValList:
     @pytest.mark.parametrize(
         "value, expected",
@@ -170,9 +215,10 @@ class TestToKeyValList:
     def test_valid(self, value, expected):
         assert to_key_val_list(value) == expected
 
-    def test_invalid(self):
+    @pytest.mark.parametrize("value", ("string", None))
+    def test_invalid(self, value):
         with pytest.raises(ValueError):
-            to_key_val_list("string")
+            to_key_val_list(value)
 
 
 class TestUnquoteHeaderValue:
@@ -380,6 +426,9 @@ ENCODED_PASSWORD = urllib.parse.quote(PASSWORD, "")
             ("user", "pass pass"),
         ),
         ("http://user:pass pass@complex.url.com/path?query=yes", ("user", "pass pass")),
+        ("https://user:pass:word@example.test", ("user", "pass:word")),
+        ("https://user:%ZZ@example.test", ("user", "%ZZ")),
+        ("https://user:%FF@example.test", ("user", "\ufffd")),
         (
             "http://user%25user:pass@complex.url.com/path?query=yes",
             ("user%user", "pass"),
@@ -468,6 +517,10 @@ mixed_proxies = {
         ("hTTp://u:p@Other.Host/path", "http://http.proxy", http_proxies),
         ("hTTp:///path", "http://http.proxy", http_proxies),
         ("hTTps://Other.Host", None, http_proxies),
+        ("psse://some.host/events", "http://some.host.proxy", http_proxies),
+        ("psse+native://other.host/events", "http://http.proxy", http_proxies),
+        ("psse://some.host/events", "socks5://http.proxy", mixed_proxies),
+        ("sse://some.host/events", "http://specific", {"https": "http://default", "https://some.host": "http://specific"}),
         ("file:///etc/motd", None, http_proxies),
         ("hTTp://u:p@Some.Host/path", "socks5://some.host.proxy", all_proxies),
         ("hTTp://u:p@Other.Host/path", "socks5://http.proxy", all_proxies),
@@ -485,6 +538,17 @@ mixed_proxies = {
 def test_select_proxies(url, expected, proxies):
     """Make sure we can select per-host proxies correctly."""
     assert select_proxy(url, proxies) == expected
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    (
+        ('token, "two, words", token', ["token", "two, words", "token"]),
+        (r'"say \"hello\"", "", Token', ['say "hello"', "", "Token"]),
+    ),
+)
+def test_parse_list_header(value, expected):
+    assert parse_list_header(value) == expected
 
 
 @pytest.mark.parametrize(
@@ -721,8 +785,7 @@ def test_add_dict_to_cookiejar(cookiejar):
     """
     cookiedict = {"test": "cookies", "good": "cookies"}
     cj = add_dict_to_cookiejar(cookiejar, cookiedict)
-    cookies = {cookie.name: cookie.value for cookie in cj}
-    assert cookiedict == cookies
+    assert dict_from_cookiejar(cj) == cookiedict
 
 
 @pytest.mark.parametrize(
@@ -932,7 +995,31 @@ def test_extract_scheme(url, expected):
         assert scheme == expected
 
 
+@pytest.mark.parametrize(
+    "target, expected",
+    (
+        ("../events", "asgi://default/events"),
+        ("//other/events", "asgi://other/events"),
+        ("https://other/events", "https://other/events"),
+        ("HTTPS://default/events?q=1#data", "HTTPS://default/events?q=1#data"),
+        ("mailto:user@example.org", "mailto:user@example.org"),
+    ),
+)
+def test_urljoin_safe(target, expected):
+    assert urljoin_safe("asgi://default/api/", target) == expected
+
+
+def test_plain_http_has_no_revocation_endpoints(httpbin):
+    r = niquests.get(httpbin("get"))
+    assert r.conn_info is not None
+    assert not is_ocsp_capable(r.conn_info)
+    assert not is_crl_capable(r.conn_info)
+
+
 class TestGuessJSONUTF:
+    def test_invalid_encoding(self):
+        assert guess_json_utf(b'{"name": "\xff"}') is None
+
     @pytest.mark.parametrize(
         "encoding",
         (
