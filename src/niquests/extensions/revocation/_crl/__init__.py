@@ -130,24 +130,9 @@ class InMemoryRevocationList:
         crl_distribution_point: str,
     ) -> None:
         with self._access_lock:
-            if len(self._store) >= self._max_size:
-                tbd_key: str | None = None
-                closest_next_update: int | None = None
-
-                for k in self._store:
-                    if closest_next_update is None:
-                        closest_next_update = self._store[k].next_update_at
-                        tbd_key = k
-                        continue
-                    if self._store[k].next_update_at > closest_next_update:  # type: ignore
-                        closest_next_update = self._store[k].next_update_at
-                        tbd_key = k
-
-                if tbd_key:
-                    del self._store[tbd_key]
-                else:
-                    first_key = list(self._store.keys())[0]
-                    del self._store[first_key]
+            if crl_distribution_point not in self._store and len(self._store) >= self._max_size:
+                key = min(self._store, key=lambda endpoint: self._store[endpoint].next_update_at or float("inf"))
+                del self._store[key]
 
             peer_fingerprint: str = _str_fingerprint_of(leaf)
 
@@ -300,7 +285,7 @@ def verify(
 
             if crl_http_response.status_code and 300 > crl_http_response.status_code >= 200:
                 if crl_http_response.content is None:
-                    return
+                    return  # Defensive: an empty HTTP success has a bytes body, even for 204.
 
                 try:
                     crl = CertificateRevocationList(crl_http_response.content)

@@ -292,7 +292,14 @@ class TestCertificateRevocationList:
                 cache.save(leaf, ca, signed_list(hours), f"{CRL_URL}?v={hours}")
             assert len(cache) == 2
             assert cache.check(f"{CRL_URL}?v=3") is not None
-            assert sum(cache.check(f"{CRL_URL}?v={i}") is not None for i in (1, 2)) == 1
+            assert cache.check(f"{CRL_URL}?v=1") is None
+            assert cache.check(f"{CRL_URL}?v=2") is not None
+
+            cache.save(leaf, ca, signed_list(-1), CRL_URL)
+            cache.save(leaf, ca, signed_list(4), f"{CRL_URL}?v=4")
+            assert cache.check(f"{CRL_URL}?v=3") is not None
+            assert cache.check(f"{CRL_URL}?v=4") is not None
+            assert len(cache) == 2
 
             # A restored entry with an empty distribution point must still be evictable.
             cache = cache_type(max_size=1)

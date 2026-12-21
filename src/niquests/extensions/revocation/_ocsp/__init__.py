@@ -1,15 +1,15 @@
 from __future__ import annotations
 
 import contextlib
-import datetime
 import ssl
 import threading
 import typing
 import warnings
+from collections import deque
 from functools import lru_cache
 from hashlib import sha256
 from random import randint
-from time import time
+from time import monotonic, time
 
 from qh3._hazmat import (
     Certificate,
@@ -53,14 +53,41 @@ def _response_expired(next_update: int | None, url: str | None, protocol: str, s
     return True
 
 
-def _ocsp_cache_expired(response: OCSPResponse, unknown_until: float) -> bool:
+def _ocsp_cache_deadline(response: OCSPResponse, unknown_until: float) -> float:
     if response.certificate_status == OCSPCertStatus.REVOKED:
-        return False
+        return float("inf")
 
-    now = time()
-    if response.certificate_status == OCSPCertStatus.UNKNOWN and now >= unknown_until:
-        return True
-    return response.next_update is not None and now >= response.next_update
+    deadline = response.next_update if response.next_update is not None else float("inf")
+    if response.certificate_status == OCSPCertStatus.UNKNOWN:
+        return min(deadline, unknown_until)
+    return deadline
+
+
+def _ocsp_eviction_key(store: dict[str, OCSPResponse], unknown_until: dict[str, float]) -> str:
+    def priority(key: str) -> tuple[bool, float]:
+        response = store[key]
+        if response.response_status != OCSPResponseStatus.SUCCESSFUL:
+            return False, 0
+        # Keep revocations if we can evict an expired or expiring status instead.
+        return response.certificate_status == OCSPCertStatus.REVOKED, _ocsp_cache_deadline(response, unknown_until.get(key, 0))
+
+    return min(store, key=priority)
+
+
+def _ocsp_mean_interval(timings: deque[float]) -> float:
+    return (timings[-1] - timings[0]) / (len(timings) - 1) if len(timings) > 1 else 0.0
+
+
+def _record_ocsp_lookup(timings: deque[float], hold_until: float) -> float:
+    now = monotonic()
+    if now < hold_until:
+        return hold_until
+
+    timings.append(now)
+    if len(timings) == timings.maxlen and _ocsp_mean_interval(timings) <= 1.0:
+        timings.clear()
+        return now + 60
+    return 0.0
 
 
 @lru_cache(maxsize=64)
@@ -82,11 +109,11 @@ class InMemoryRevocationStatus:
         self._store: dict[str, OCSPResponse] = {}
         self._issuers_map: dict[str, Certificate] = {}
         self._unknown_until: dict[str, float] = {}
-        self._timings: list[datetime.datetime] = []
+        self._timings: deque[float] = deque(maxlen=10)
         self._failure_count: int = 0
         self._access_lock = threading.RLock()
         self._second_level_locks: dict[str, threading.RLock] = {}
-        self.hold: bool = False
+        self._hold_until = 0.0
 
     @staticmethod
     def support_pickle() -> bool:
@@ -126,8 +153,8 @@ class InMemoryRevocationStatus:
 
         self._access_lock = threading.RLock()
         self._second_level_locks = {}
-        self.hold = False
-        self._timings = []
+        self._hold_until = 0.0
+        self._timings = deque(maxlen=10)
 
         self._max_size = state["_max_size"]
         self._failure_count = state["_failure_count"] if "_failure_count" in state else 0
@@ -164,19 +191,13 @@ class InMemoryRevocationStatus:
     def failure_count(self) -> int:
         return self._failure_count
 
-    def rate(self):
+    def rate(self) -> float:
         with self._access_lock:
-            previous_dt: datetime.datetime | None = None
-            delays: list[float] = []
+            return _ocsp_mean_interval(self._timings)
 
-            for dt in self._timings:
-                if previous_dt is None:
-                    previous_dt = dt
-                    continue
-                delays.append((dt - previous_dt).total_seconds())
-                previous_dt = dt
-
-            return sum(delays) / len(delays) if delays else 0.0
+    @property
+    def hold(self) -> bool:
+        return monotonic() < self._hold_until
 
     def check(self, peer_certificate: Certificate) -> OCSPResponse | None:
         with self._access_lock:
@@ -188,7 +209,7 @@ class InMemoryRevocationStatus:
             cached_response = self._store[fingerprint]
 
             # Old pickles have no receipt time, so refresh UNKNOWN on first use.
-            if _ocsp_cache_expired(cached_response, self._unknown_until.get(fingerprint, 0)):
+            if time() >= _ocsp_cache_deadline(cached_response, self._unknown_until.get(fingerprint, 0)):
                 del self._store[fingerprint]
                 self._unknown_until.pop(fingerprint, None)
                 return None
@@ -202,34 +223,12 @@ class InMemoryRevocationStatus:
         ocsp_response: OCSPResponse,
     ) -> None:
         with self._access_lock:
-            if len(self._store) >= self._max_size:
-                tbd_key: str | None = None
-                closest_next_update: int | None = None
-
-                for k in self._store:
-                    if self._store[k].response_status != OCSPResponseStatus.SUCCESSFUL:
-                        tbd_key = k
-                        break
-
-                    if self._store[k].certificate_status != OCSPCertStatus.REVOKED:
-                        if closest_next_update is None:
-                            closest_next_update = self._store[k].next_update
-                            tbd_key = k
-                            continue
-                        if self._store[k].next_update > closest_next_update:  # type: ignore
-                            closest_next_update = self._store[k].next_update
-                            tbd_key = k
-
-                if tbd_key:
-                    del self._store[tbd_key]
-                    del self._issuers_map[tbd_key]
-                    self._unknown_until.pop(tbd_key, None)
-                else:
-                    first_key = list(self._store.keys())[0]
-                    del self._store[first_key]
-                    del self._issuers_map[first_key]
-
-            peer_fingerprint: str = _str_fingerprint_of(peer_certificate)
+            peer_fingerprint = _str_fingerprint_of(peer_certificate)
+            if peer_fingerprint not in self._store and len(self._store) >= self._max_size:
+                key = _ocsp_eviction_key(self._store, self._unknown_until)
+                del self._store[key]
+                del self._issuers_map[key]
+                self._unknown_until.pop(key, None)
 
             self._store[peer_fingerprint] = ocsp_response
             if ocsp_response.certificate_status == OCSPCertStatus.UNKNOWN:
@@ -239,10 +238,7 @@ class InMemoryRevocationStatus:
             self._issuers_map[peer_fingerprint] = issuer_certificate
             self._failure_count = 0
 
-            self._timings.append(datetime.datetime.now())
-
-            if len(self._timings) >= self._max_size:
-                self._timings.pop(0)
+            self._hold_until = _record_ocsp_lookup(self._timings, self._hold_until)
 
 
 def verify(
@@ -319,18 +315,8 @@ def verify(
             return
 
         # Limit new downloads only after checking for a cached revocation.
-        if not strict:
-            if cache.failure_count >= 4:
-                return
-
-            mean_rate_sec = cache.rate()
-            cache_count = len(cache)
-
-            if cache_count >= 10 and mean_rate_sec <= 1.0:
-                cache.hold = True
-
-            if cache.hold:
-                return
+        if not strict and (cache.failure_count >= 4 or cache.hold):
+            return
 
         from ....sessions import Session
 
@@ -382,8 +368,6 @@ def verify(
                             SecurityWarning,
                         )
                     return
-
-                conn_info.issuer_certificate_der = issuer_certificate.public_bytes()
             else:
                 issuer_certificate = Certificate(conn_info.issuer_certificate_der)
 
@@ -400,6 +384,9 @@ def verify(
                         SecurityWarning,
                     )
                 return
+
+            if conn_info.issuer_certificate_der is None:
+                conn_info.issuer_certificate_der = issuer_certificate.public_bytes()
 
             try:
                 ocsp_http_response = session.post(
@@ -425,7 +412,7 @@ def verify(
 
             if ocsp_http_response.status_code and 300 > ocsp_http_response.status_code >= 200:
                 if ocsp_http_response.content is None:
-                    return
+                    return  # Defensive: an empty HTTP success has a bytes body, even for 204.
 
                 try:
                     ocsp_resp = OCSPResponse(ocsp_http_response.content)

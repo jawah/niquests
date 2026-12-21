@@ -11,9 +11,11 @@ from niquests import AsyncSession, Request, Session
 from niquests.exceptions import ConnectionError
 from niquests.extensions.revocation import RevocationConfiguration, RevocationStrategy
 
-from .revocation import DIRECTORY, OCSP_URL
+from .revocation import DIRECTORY, ISSUER_URL, OCSP_URL
 
 OCSP_CASES = [("unknown", False), ("unknown", True), ("try_later", True), ("error_with_answer", True)]
+if sys.version_info < (3, 10):
+    OCSP_CASES.append(("issuer_version", True))
 
 ROOT_CA = str(DIRECTORY / "root.pem")
 
@@ -187,18 +189,22 @@ class TestOnlineCertificateRevocationProtocol:
             assert len(session._ocsp_cache) == 0
             assert (await session.get(url)).ocsp_verified is True
 
-    def test_sync_revoked_certificate(self, traefik_resolver, revocation_requests) -> None:
+    def test_sync_revoked_certificate(self, traefik_resolver, revocation_requests, ocsp_records) -> None:
+        from niquests.extensions.revocation._ocsp import InMemoryRevocationStatus
+
         with Session(
             resolver=traefik_resolver,
             verify=ROOT_CA,
             timeout=5,
             revocation_configuration=RevocationConfiguration(strict_mode=True),
         ) as session:
-            for _ in range(2):
+            session._ocsp_cache = InMemoryRevocationStatus(max_size=2)
+            for record in ocsp_records[1:3]:
+                session._ocsp_cache.save(*record)
                 with pytest.raises(ConnectionError, match=r"certificate has been revoked by issuer \(affiliation_changed\)"):
                     session.get("https://revoked-ocsp.httpbin.local:4443/get")
             assert revocation_requests.count(OCSP_URL) == 1
-            assert len(session._ocsp_cache) == 1
+            assert len(session._ocsp_cache) == 2
 
     def test_sync_valid_ensure_cached(self, traefik_resolver, revocation_requests) -> None:
         with Session(
@@ -216,22 +222,27 @@ class TestOnlineCertificateRevocationProtocol:
             assert len(session._ocsp_cache) == 1
 
     @pytest.mark.asyncio
-    async def test_async_revoked_certificate(self, traefik_resolver, revocation_requests) -> None:
+    async def test_async_revoked_certificate(self, traefik_resolver, revocation_requests, ocsp_records) -> None:
+        from niquests.extensions.revocation._ocsp._async import InMemoryRevocationStatus
+
         async with AsyncSession(
             resolver=traefik_resolver,
             verify=ROOT_CA,
             timeout=5,
             revocation_configuration=RevocationConfiguration(strict_mode=True),
         ) as session:
+            session._ocsp_cache = InMemoryRevocationStatus(max_size=2)
 
             async def check():
                 with pytest.raises(ConnectionError, match=r"certificate has been revoked by issuer \(affiliation_changed\)"):
                     await session.get("https://revoked-ocsp.httpbin.local:4443/get")
 
             await asyncio.gather(check(), check())
+            for record in ocsp_records[1:3]:
+                session._ocsp_cache.save(*record)
             await check()
             assert revocation_requests.count(OCSP_URL) == 1
-            assert len(session._ocsp_cache) == 1
+            assert len(session._ocsp_cache) == 2
 
     @pytest.mark.asyncio
     async def test_async_valid_ensure_cached(self, traefik_resolver, revocation_requests) -> None:
@@ -315,6 +326,9 @@ class TestOnlineCertificateRevocationProtocol:
                 assert response.ocsp_verified is None
                 assert len(session._ocsp_cache) == 0
                 assert session.get(url).ocsp_verified is True
+                if status == "issuer_version":
+                    assert revocation_requests.count(ISSUER_URL) == 2
+                    assert revocation_requests.count(OCSP_URL) == 1
                 return
 
             for _ in range(2):
@@ -357,6 +371,9 @@ class TestOnlineCertificateRevocationProtocol:
                 assert response.ocsp_verified is None
                 assert len(session._ocsp_cache) == 0
                 assert (await session.get(url)).ocsp_verified is True
+                if status == "issuer_version":
+                    assert revocation_requests.count(ISSUER_URL) == 2
+                    assert revocation_requests.count(OCSP_URL) == 1
                 return
 
             async def check():
@@ -411,7 +428,15 @@ class TestOnlineCertificateRevocationProtocol:
                 cache.save(*record)
             assert len(cache) == 2
             assert cache.check(fresh[2][0]) is not None
-            assert sum(cache.check(leaf) is not None for leaf, _, _ in fresh[:2]) == 1
+            assert cache.check(fresh[0][0]) is None
+            assert cache.check(fresh[1][0]) is not None
+
+            # An expired entry must leave before a live entry, regardless of insertion order.
+            cache.save(*expired)
+            cache.save(*fresh[3])
+            assert cache.check(fresh[2][0]) is not None
+            assert cache.check(fresh[3][0]) is not None
+            assert len(cache) == 2
 
             assert cache.support_pickle()
             state = cache.__getstate__()
@@ -419,7 +444,7 @@ class TestOnlineCertificateRevocationProtocol:
             with pytest.raises(OSError, match="unrecoverable state"):
                 cache.__setstate__(state)
 
-    def test_unknown_cache_lifetime(self):
+    def test_unknown_cache_lifetime(self, ocsp_records):
         from datetime import datetime, timedelta, timezone
         from time import time
 
@@ -469,6 +494,39 @@ class TestOnlineCertificateRevocationProtocol:
             restored.__setstate__(state)
             assert restored.check(peer) is None
 
+            # UNKNOWN expires at one hour even when the signed nextUpdate is later.
+            cache = cache_type(max_size=2)
+            cache.save(*ocsp_records[2])
+            cache.save(peer, issuer, unknown(4))
+            cache.save(*ocsp_records[3])
+            assert cache.check(peer) is None
+            assert cache.check(ocsp_records[2][0]) is not None
+
+    def test_rate_limit_resets(self, ocsp_records):
+        from time import monotonic
+
+        from niquests.extensions.revocation._ocsp import InMemoryRevocationStatus
+        from niquests.extensions.revocation._ocsp._async import InMemoryRevocationStatus as AsyncInMemoryRevocationStatus
+
+        for cache_type in (InMemoryRevocationStatus, AsyncInMemoryRevocationStatus):
+            cache = cache_type()
+            for _ in range(2):
+                start = monotonic()
+                for record in ocsp_records[1:10]:
+                    cache.save(*record)
+                assert not cache.hold
+                assert cache.rate() <= 1.0
+                cache.save(*ocsp_records[10])
+                assert cache.hold
+                assert start + 60 <= cache._hold_until <= monotonic() + 60
+                cache._hold_until -= 60
+                assert not cache.hold
+
+            # Restoring ten entries must not count as ten new requests.
+            restored = pickle.loads(pickle.dumps(cache))
+            assert not restored.hold
+            assert restored.rate() == 0
+
     def test_sync_rate_limit(self, traefik_resolver, revocation_requests, ocsp_records):
         from niquests.extensions.revocation._ocsp import InMemoryRevocationStatus
 
@@ -485,6 +543,18 @@ class TestOnlineCertificateRevocationProtocol:
             config.strict_mode = True
             assert session.get(url).ocsp_verified is True
             assert revocation_requests.count(OCSP_URL) == 1
+            config.strict_mode = False
+            assert session.get(url).ocsp_verified is True
+            assert session._ocsp_cache.hold
+            assert revocation_requests.count(OCSP_URL) == 1
+
+            # Expire the cooldown without delaying the suite for a minute.
+            session._ocsp_cache._hold_until -= 60
+            assert not session._ocsp_cache.hold
+            with pytest.raises(ConnectionError, match="affiliation_changed"):
+                session.get("https://revoked-ocsp.httpbin.local:4443/get")
+            assert revocation_requests.count(OCSP_URL) == 2
+            assert not session._ocsp_cache.hold
 
     @pytest.mark.asyncio
     async def test_async_rate_limit(self, traefik_resolver, revocation_requests, ocsp_records):
@@ -505,6 +575,18 @@ class TestOnlineCertificateRevocationProtocol:
             config.strict_mode = True
             assert (await session.get(url)).ocsp_verified is True
             assert revocation_requests.count(OCSP_URL) == 1
+            config.strict_mode = False
+            assert (await session.get(url)).ocsp_verified is True
+            assert session._ocsp_cache.hold
+            assert revocation_requests.count(OCSP_URL) == 1
+
+            # Expire the cooldown without delaying the suite for a minute.
+            session._ocsp_cache._hold_until -= 60
+            assert not session._ocsp_cache.hold
+            with pytest.raises(ConnectionError, match="affiliation_changed"):
+                await session.get("https://revoked-ocsp.httpbin.local:4443/get")
+            assert revocation_requests.count(OCSP_URL) == 2
+            assert not session._ocsp_cache.hold
 
     @pytest.mark.parametrize("revocation_proxy", ["incomplete"], indirect=True)
     def test_sync_cached_revocation_after_failures(self, traefik_resolver, revocation_proxy, revocation_requests):
