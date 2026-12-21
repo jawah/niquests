@@ -748,7 +748,7 @@ class Session:
         :param override_scheme: (optional) Override the scheme of the final URL just before picking
             the adapter. Only applied when a ``base_url`` is set on the Session. Useful to target a
             different scheme (e.g. ``sse`` or ``ws``/``wss``, optionally with an implementation suffix
-            like ``sse+unix``) than the one carried by ``base_url`` without retyping the full URL.
+            like ``psse+unix``) than the one carried by ``base_url`` without retyping the full URL.
         """
         # Kept for BC-purposes. One may use lowercase http verb.
         if method.isupper() is False:

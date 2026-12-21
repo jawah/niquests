@@ -17,6 +17,10 @@ from ...utils import select_proxy
 
 class UnixServerSideEventExtensionFromHTTP(ServerSideEventExtensionFromHTTP):
     @staticmethod
+    def supported_schemes() -> set[str]:
+        return {"psse"}
+
+    @staticmethod
     def implementation() -> str:
         return "unix"
 
@@ -28,6 +32,10 @@ class UnixServerSideEventExtensionFromHTTP(ServerSideEventExtensionFromHTTP):
 if WebSocketExtensionFromHTTP is not None:
 
     class UnixWebSocketExtensionFromHTTP(WebSocketExtensionFromHTTP):
+        @staticmethod
+        def supported_schemes() -> set[str]:
+            return {"ws"}
+
         @staticmethod
         def implementation() -> str:
             return "unix"

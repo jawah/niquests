@@ -2253,8 +2253,10 @@ WebSocket and SSE extensions are also available over Unix sockets:
 The ``psse+unix://`` scheme, rather than ``http+unix://``, tells Niquests to
 initialize :attr:`response.extension <niquests.Response.extension>` for SSE.
 
-Use ``psse+unix://`` for SSE and ``ws+unix://`` for WebSocket. See the dedicated
-sections above for their interfaces.
+Use ``psse+unix://`` for SSE and ``ws+unix://`` for WebSocket. The Unix socket
+adapter does not support TLS. Both ``sse+unix://`` and ``wss+unix://`` raise
+:exc:`~niquests.exceptions.InvalidSchema`. See the dedicated sections above
+for the SSE and WebSocket interfaces.
 
 .. warning:: ``ws+unix://`` requires you to have the ``ws`` extra installed.
 
