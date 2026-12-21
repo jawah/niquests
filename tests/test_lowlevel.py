@@ -1496,7 +1496,11 @@ def h2_server(request):
                     if mode == "timeout":
                         release.wait(5)
                         return
-                    if mode in ("success", "h2c"):
+                    if mode == "hook" and len(streams) == 1:
+                        # The client must release the only stream before the next request.
+                        h2.send_headers(event.stream_id, [(":status", "200")])
+                        continue
+                    if mode in ("success", "h2c", "hook"):
                         headers = [(":status", "200")]
                     else:
                         headers = [(":status", "503"), ("retry-after", "bad" if mode == "invalid" else "0")]
@@ -1516,10 +1520,12 @@ def h2_server(request):
                         return
                 conn.sendall(h2.data_to_send())
                 if (mode == "invalid" and streams) or len(streams) == 2:
+                    if mode == "hook":
+                        server.server_sock.close()
                     release.wait(5)
                     return
 
-    server = Server(handler, host="127.0.0.1", requests_to_handle=2 if mode == "untrusted" else 1)
+    server = Server(handler, host="127.0.0.1", requests_to_handle=2 if mode in ("untrusted", "hook") else 1)
     with server as (host, port), socket.socket() as reserved:
         kwargs = {"multiplexed": True, "verify": ca.cert_pem.bytes(), "timeout": 0.5 if mode == "timeout" else 5}
         if mode == "connect_timeout":
@@ -1627,6 +1633,42 @@ async def test_async_pickled_adapter_without_http1(h2_server):
         assert r.status_code == 200
         assert r.raw.version == 20
         assert streams == [1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("h2_server", ["hook"], indirect=True)
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("client", ["sync", "async"])
+async def test_h2_response_hook_failure(h2_server, client, stream):
+    url, kwargs, streams = h2_server
+    error = ValueError("hook failed")
+
+    def fail(response):
+        raise error
+
+    if client == "sync":
+        with niquests.Session(pool_maxsize=1, **kwargs) as s:
+            first = s.get(url, hooks={"response": fail}, stream=stream)
+            assert first.lazy
+            with pytest.raises(ValueError) as exc:
+                s.gather(first)
+            assert first.raw.closed
+            second = s.get(url)
+            s.gather(second)
+    else:
+        async with niquests.AsyncSession(pool_maxsize=1, **kwargs) as s:
+            first = await s.get(url, hooks={"response": fail}, stream=stream)
+            assert first.lazy
+            with pytest.raises(ValueError) as exc:
+                await s.gather(first)
+            assert first.raw.closed
+            second = await s.get(url)
+            await s.gather(second)
+
+    assert exc.value is error
+    assert second.status_code == 200
+    # Older transports close the connection instead of resetting just the stream.
+    assert streams in ([1, 3], [1, 1])
 
 
 def test_h2_saturated_pool(h2_server):

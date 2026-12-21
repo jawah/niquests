@@ -47,7 +47,7 @@ from .extensions.sgi import WebServerGatewayInterface
 from .extensions.sgi._async import ThreadAsyncServerGatewayInterface
 from .extensions.tls import TLSConfiguration
 from .extensions.unixsocket import UnixAdapter
-from .hooks import HOOKS, default_hooks, dispatch_hook
+from .hooks import HOOKS, _dispatch_response_hook, default_hooks, dispatch_hook
 
 # formerly defined here, reexposed here for backward compatibility
 from .models import (  # noqa: F401
@@ -1673,7 +1673,7 @@ class Session:
         r.elapsed = timedelta(seconds=elapsed)
 
         # Response manipulation hooks
-        r = dispatch_hook("response", hooks, r, **kwargs)  # type: ignore[arg-type]
+        r = _dispatch_response_hook(hooks, r, kwargs)  # type: ignore[arg-type]
 
         # Persist cookies
         if self.allow_incoming_cookies:

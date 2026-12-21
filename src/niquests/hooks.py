@@ -28,6 +28,7 @@ import threading
 import time
 import typing
 from collections.abc import MutableMapping
+from contextlib import suppress
 
 from ._compat import iscoroutinefunction
 from .typing import (
@@ -39,7 +40,7 @@ from .typing import (
 )
 
 if typing.TYPE_CHECKING:
-    from .models import PreparedRequest, Response
+    from .models import AsyncResponse, PreparedRequest, Response
 
 if sys.version_info >= (3, 14):
     from annotationlib import Format  # type: ignore[import-not-found]
@@ -134,6 +135,29 @@ async def async_dispatch_hook(key: str, hooks: AsyncHookType[_HV] | None, hook_d
                 hook_data = _hook_data
 
     return hook_data
+
+
+def _dispatch_response_hook(
+    hooks: HookType[Response] | None, response: Response, kwargs: typing.Mapping[str, typing.Any]
+) -> Response:
+    try:
+        return dispatch_hook("response", hooks, response, **kwargs)
+    except BaseException:
+        # The caller never receives this response. Preserve the hook error if close fails.
+        with suppress(Exception):
+            response.close()
+        raise
+
+
+async def _async_dispatch_response_hook(
+    hooks: AsyncHookType[AsyncResponse] | None, response: AsyncResponse, kwargs: typing.Mapping[str, typing.Any]
+) -> AsyncResponse:
+    try:
+        return await async_dispatch_hook("response", hooks, response, **kwargs)
+    except BaseException:
+        with suppress(Exception):
+            await response.close()
+        raise
 
 
 class _BaseLifeCycleHook(

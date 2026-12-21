@@ -38,7 +38,7 @@ from .extensions.revocation import DEFAULT_STRATEGY, RevocationConfiguration
 from .extensions.sgi._async import AsyncServerGatewayInterface
 from .extensions.tls import TLSConfiguration
 from .extensions.unixsocket._async import AsyncUnixAdapter
-from .hooks import async_dispatch_hook, default_hooks
+from .hooks import _async_dispatch_response_hook, async_dispatch_hook, default_hooks
 from .models import (
     DEFAULT_REDIRECT_LIMIT,
     AsyncResponse,
@@ -934,7 +934,7 @@ class AsyncSession(Session):
         r.elapsed = timedelta(seconds=elapsed)
 
         # Response manipulation hooks
-        r = await async_dispatch_hook("response", hooks, r, **kwargs)  # type: ignore[arg-type]
+        r = await _async_dispatch_response_hook(hooks, r, kwargs)  # type: ignore[arg-type]
 
         # Persist cookies
         if self.allow_incoming_cookies:

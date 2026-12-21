@@ -51,7 +51,7 @@ from .exceptions import (
 )
 from .extensions.revocation import DEFAULT_STRATEGY, RevocationConfiguration
 from .extensions.tls import TLSConfiguration
-from .hooks import async_dispatch_hook, dispatch_hook
+from .hooks import _async_dispatch_response_hook, _dispatch_response_hook
 from .models import AsyncResponse, PreparedRequest, Response
 from .packages.urllib3 import (
     AsyncHTTPConnectionPool,
@@ -1072,7 +1072,7 @@ class HTTPAdapter(BaseAdapter):
         }
 
         # Response manipulation hooks
-        response = dispatch_hook("response", hooks, response, **kwargs)  # type: ignore[arg-type]
+        response = _dispatch_response_hook(hooks, response, kwargs)
 
         if response.history:
             # If the hooks create history then we want those cookies too
@@ -1267,7 +1267,7 @@ class HTTPAdapter(BaseAdapter):
                         try:
                             low_resp = src.get_response(promise=response._promise)
                         except ValueError:
-                            low_resp = None
+                            low_resp = None  # Defensive: managers normally return None for an unknown promise.
 
                         if low_resp is not None:
                             break
@@ -2134,7 +2134,7 @@ class AsyncHTTPAdapter(AsyncBaseAdapter):
         }
 
         # Response manipulation hooks
-        response = await async_dispatch_hook("response", hooks, response, **kwargs)  # type: ignore[arg-type]
+        response = await _async_dispatch_response_hook(hooks, response, kwargs)  # type: ignore[arg-type]
 
         if response.history:
             # If the hooks create history then we want those cookies too
@@ -2342,7 +2342,7 @@ class AsyncHTTPAdapter(AsyncBaseAdapter):
                         try:
                             low_resp = await src.get_response(promise=response._promise)
                         except ValueError:
-                            low_resp = None
+                            low_resp = None  # Defensive: managers normally return None for an unknown promise.
 
                         if low_resp is not None:
                             break

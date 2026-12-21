@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from functools import wraps
 from operator import itemgetter
 
@@ -110,7 +111,8 @@ def test_lifecycle_hook_get(hook_cls):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("client", ["sync", "async", "async_with_sync_hook"])
-async def test_response_hook_type_error(httpbin, client):
+@pytest.mark.parametrize("stream", [False, True])
+async def test_response_hook_type_error(httpbin, client, stream):
     calls = []
     # Even a keyword error raised inside the callback must propagate unchanged.
     error = TypeError("nested() takes no keyword arguments")
@@ -125,19 +127,63 @@ async def test_response_hook_type_error(httpbin, client):
 
     # A failing response hook interrupts the request before the body is read.
     if client == "sync":
-        with niquests.Session() as session:
+        with niquests.Session(pool_maxsize=1) as session:
             with pytest.raises(TypeError) as exc:
-                session.get(httpbin("get"), hooks={"response": record})
-            calls[0].close()
+                session.get(httpbin("get"), hooks={"response": record}, stream=stream)
+            assert calls[0].raw.closed
+            assert session.get(httpbin("get")).status_code == 200
     else:
         callback = async_record if client == "async" else record
-        async with niquests.AsyncSession() as session:
+        async with niquests.AsyncSession(pool_maxsize=1) as session:
             with pytest.raises(TypeError) as exc:
-                await session.get(httpbin("get"), hooks={"response": callback})
-            await calls[0].close()
+                await session.get(httpbin("get"), hooks={"response": callback}, stream=stream)
+            assert calls[0].raw.closed
+            assert (await session.get(httpbin("get"))).status_code == 200
 
     assert exc.value is error
     assert [r.status_code for r in calls] == [200]
+
+
+def test_response_hook_error_during_close():
+    closed = False
+    error = ValueError("hook failed")
+
+    def app(environ, start_response):
+        nonlocal closed
+        start_response("200 OK", [])
+        try:
+            yield b"first"
+            pytest.fail("The rest of the response should not be read")
+        finally:
+            closed = True
+            raise OSError("close failed")
+
+    def fail(response):
+        raise error
+
+    with niquests.Session(app=app) as session:
+        with pytest.raises(ValueError) as exc:
+            session.get("/", stream=True, hooks={"response": fail})
+        assert exc.value is error
+        assert closed
+
+
+@pytest.mark.asyncio
+async def test_cancel_response_hook(httpbin):
+    started = asyncio.get_running_loop().create_future()
+
+    async def wait(response):
+        started.set_result(response)
+        await asyncio.Event().wait()
+
+    async with niquests.AsyncSession(pool_maxsize=1) as session:
+        task = asyncio.create_task(session.get(httpbin("get"), hooks={"response": wait}))
+        response = await asyncio.wait_for(started, 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert response.raw.closed
+        assert (await session.get(httpbin("get"))).status_code == 200
 
 
 @pytest.mark.asyncio
