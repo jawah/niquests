@@ -126,7 +126,7 @@ class CaseInsensitiveDict(MutableMapping, typing.Generic[_KT, _VT]):
 
     def lower_items(self) -> typing.Iterator[tuple[_KT, _VT]]:
         """Like iteritems(), but with all lowercase keys."""
-        return ((lowerkey, keyval[1]) for (lowerkey, keyval) in self._store.items())  # type: ignore[misc]
+        return ((key.lower(), self[key]) for key in self)  # type: ignore[misc]
 
     def items(self) -> typing.Iterator[tuple[_KT, _VT]]:  # type: ignore[override]
         for k in self._store:
@@ -232,7 +232,7 @@ class SharableLimitedDict(typing.MutableMapping):
 
     def __setitem__(self, key, value):
         with self._lock:
-            if self._max_size and len(self._store) >= self._max_size:
+            if self._max_size and len(self._store) >= self._max_size and key not in self._store:
                 self._store.popitem()
 
             self._store[key] = value
@@ -273,7 +273,7 @@ class QuicSharedCache(SharableLimitedDict):
             if key in self._exclusion_store:
                 return
 
-            if self._max_size and len(self._store) >= self._max_size:
+            if self._max_size and len(self._store) >= self._max_size and key not in self._store:
                 self._store.popitem()
 
             self._store[key] = value
