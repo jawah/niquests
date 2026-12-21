@@ -22,6 +22,8 @@ Available hooks:
 from __future__ import annotations
 
 import asyncio
+import inspect
+import sys
 import threading
 import time
 import typing
@@ -39,6 +41,9 @@ from .typing import (
 if typing.TYPE_CHECKING:
     from .models import PreparedRequest, Response
 
+if sys.version_info >= (3, 14):
+    from annotationlib import Format  # type: ignore[import-not-found]
+
 HOOKS = [
     "pre_request",
     "pre_send",
@@ -52,6 +57,45 @@ def default_hooks() -> HookType[_HV]:
     return {event: [] for event in HOOKS}
 
 
+_HookResult = typing.TypeVar("_HookResult")
+
+
+def _call_hook(hook: typing.Callable[..., _HookResult], hook_data: _HV, kwargs: dict[str, typing.Any]) -> _HookResult:
+    if not kwargs:
+        return hook(hook_data)
+
+    # Bind before calling so even a decorated one-argument hook runs only once.
+    try:
+        if sys.version_info >= (3, 14):
+            # Binding arguments does not require resolving deferred annotations.
+            signature = inspect.signature(hook, annotation_format=Format.STRING)  # type: ignore[call-arg]
+        else:
+            signature = inspect.signature(hook)
+    except (TypeError, ValueError):
+        pass
+    else:
+        try:
+            signature.bind(hook_data, **kwargs)
+        except TypeError:
+            kwargs = {}
+
+    try:
+        return hook(hook_data, **kwargs)
+    except TypeError as exc:
+        # Some built-ins (e.g. operator.itemgetter) expose no useful signature.
+        # Only retry an explicit keyword rejection before entering a Python hook.
+        if not kwargs or exc.__traceback__ is None or exc.__traceback__.tb_next is not None:
+            raise
+        message = str(exc)
+        if not (
+            message.endswith("takes no keyword arguments")
+            or "is an invalid keyword argument for" in message
+            or "got an unexpected keyword argument" in message
+        ):
+            raise
+    return hook(hook_data)
+
+
 def dispatch_hook(key: str, hooks: HookType[_HV] | None, hook_data: _HV, **kwargs: typing.Any) -> _HV:
     """Dispatches a hook dictionary on a given piece of data."""
     if hooks is None:
@@ -63,10 +107,7 @@ def dispatch_hook(key: str, hooks: HookType[_HV] | None, hook_data: _HV, **kwarg
         if callable(callables):
             callables = [callables]
         for hook in callables:
-            try:
-                _hook_data = hook(hook_data, **kwargs)
-            except TypeError:
-                _hook_data = hook(hook_data)
+            _hook_data = _call_hook(hook, hook_data, kwargs)
             if _hook_data is not None:
                 hook_data = _hook_data
 
@@ -85,15 +126,9 @@ async def async_dispatch_hook(key: str, hooks: AsyncHookType[_HV] | None, hook_d
             callables = [callables]
         for hook in callables:
             if iscoroutinefunction(hook):
-                try:
-                    _hook_data = await hook(hook_data, **kwargs)
-                except TypeError:
-                    _hook_data = await hook(hook_data)
+                _hook_data = await _call_hook(hook, hook_data, kwargs)
             else:
-                try:
-                    _hook_data = hook(hook_data, **kwargs)
-                except TypeError:
-                    _hook_data = hook(hook_data)
+                _hook_data = _call_hook(hook, hook_data, kwargs)
 
             if _hook_data is not None:
                 hook_data = _hook_data
@@ -118,9 +153,6 @@ class _BaseLifeCycleHook(
 
     def __getitem__(self, key: str) -> list[HookCallableType[_HV] | AsyncHookCallableType[_HV]]:
         return self._store[key]
-
-    def get(self, key: str) -> list[HookCallableType[_HV] | AsyncHookCallableType[_HV]]:  # type: ignore[override]
-        return self[key]
 
     def __add__(self, other) -> _BaseLifeCycleHook:
         if not isinstance(other, _BaseLifeCycleHook):

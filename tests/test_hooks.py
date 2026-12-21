@@ -1,9 +1,14 @@
 from __future__ import annotations
 
+from functools import wraps
+from operator import itemgetter
+
 import pytest
 
 import niquests
 from niquests import hooks
+
+from .testserver.server import Server
 
 
 def hook(value):
@@ -29,11 +34,36 @@ def test_hooks(hooks_list, result):
     "hooks_list, result",
     (
         (hook, "ata"),
+        (itemgetter(0), "D"),
+        (str, "Data"),
         ([hook, lambda x: None, hook], "ta"),
     ),
 )
 def test_hooks_with_kwargs(hooks_list, result):
     assert hooks.dispatch_hook("response", {"response": hooks_list}, "Data", should_not_crash=True) == result
+
+
+def test_decorated_one_argument_hook(httpbin):
+    calls = []
+
+    def legacy(response):
+        return response
+
+    @wraps(legacy)
+    def wrapper(*args, **kwargs):
+        calls.append(args[0])
+        return legacy(*args, **kwargs)
+
+    response = niquests.get(httpbin("get"), hooks={"response": wrapper})
+    assert calls == [response]
+
+
+def test_builtin_hook_type_error():
+    recorded = {}
+    entries = iter([("first", 1), None, ("last", 2)])
+    with pytest.raises(TypeError):
+        hooks.dispatch_hook("response", {"response": recorded.update}, entries, extra=True)
+    assert recorded == {"first": 1}
 
 
 @pytest.mark.asyncio
@@ -58,6 +88,84 @@ async def test_ahooks(hooks_list, result):
 )
 async def test_ahooks_with_kwargs(hooks_list, result):
     assert (await hooks.async_dispatch_hook("response", {"response": hooks_list}, "Data", should_not_crash=True)) == result
+
+
+@pytest.mark.asyncio
+async def test_dispatch_without_hooks():
+    response = niquests.Response()
+    assert hooks.dispatch_hook("response", None, response) is response
+    assert await hooks.async_dispatch_hook("response", None, response) is response
+
+
+@pytest.mark.parametrize("hook_cls", [hooks.LifeCycleHook, hooks.AsyncLifeCycleHook])
+def test_lifecycle_hook_get(hook_cls):
+    lifecycle = hook_cls()
+    fallback = []
+    assert lifecycle.get("response", fallback) is lifecycle["response"]
+    assert lifecycle.get("unknown") is None
+    assert lifecycle.get("unknown", fallback) is fallback
+    with pytest.raises(KeyError):
+        lifecycle["unknown"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("client", ["sync", "async", "async_with_sync_hook"])
+async def test_response_hook_type_error(httpbin, client):
+    calls = []
+    # Even a keyword error raised inside the callback must propagate unchanged.
+    error = TypeError("nested() takes no keyword arguments")
+
+    def record(response, **kwargs):
+        calls.append(response)
+        if len(calls) == 1:
+            raise error
+
+    async def async_record(response, **kwargs):
+        record(response, **kwargs)
+
+    # A failing response hook interrupts the request before the body is read.
+    if client == "sync":
+        with niquests.Session() as session:
+            with pytest.raises(TypeError) as exc:
+                session.get(httpbin("get"), hooks={"response": record})
+            calls[0].close()
+    else:
+        callback = async_record if client == "async" else record
+        async with niquests.AsyncSession() as session:
+            with pytest.raises(TypeError) as exc:
+                await session.get(httpbin("get"), hooks={"response": callback})
+            await calls[0].close()
+
+    assert exc.value is error
+    assert [r.status_code for r in calls] == [200]
+
+
+@pytest.mark.asyncio
+async def test_default_lifecycle_hooks_with_early_response():
+    early = []
+
+    class EarlyHints(hooks.AsyncLifeCycleHook):
+        async def early_response(self, response, **kwargs):
+            early.append(response.status_code)
+            return await super().early_response(response, **kwargs)
+
+    sync = hooks.LifeCycleHook()
+    async_hooks = EarlyHints()
+    combined = sync + async_hooks
+    assert len(combined) == len(hooks.default_hooks())
+    assert combined.get("early_response") == [sync.early_response, async_hooks.early_response]
+
+    server = Server.text_response_server("HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+    with server as (host, port):
+        response = await niquests.aget(f"http://{host}:{port}/", hooks=combined)
+        assert early == [103]
+        assert response.status_code == 200
+        assert response.content == b"ok"
+
+
+def test_add_invalid_lifecycle_hook():
+    with pytest.raises(TypeError):
+        hooks.LifeCycleHook() + hooks.default_hooks()
 
 
 @pytest.mark.asyncio

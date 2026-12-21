@@ -116,6 +116,10 @@ class TestTestServer:
 
             assert r.status_code == 200
             assert r.text == "roflol"
+            fields = dict(r.headers.items())
+            assert r.headers == fields
+            fields["X-Note"] = "first, different"
+            assert r.headers != fields
             headers = r.oheaders
             assert headers.content_type.charset == "utf-8"
             assert [str(note) for note in headers.x_note] == ["first", "second"]
