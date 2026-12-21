@@ -1681,9 +1681,9 @@ def h2_server(request):
     release = threading.Event()
 
     def close_tls(conn):
-        # Send close_notify without waiting for the client to reply.
+        # Send close_notify. The client may close before unwrap() reads its reply.
         conn.setblocking(False)
-        with suppress(ssl.SSLWantReadError):
+        with suppress(ssl.SSLWantReadError, ssl.SSLEOFError):
             conn.unwrap().close()
 
     def handler(sock):
