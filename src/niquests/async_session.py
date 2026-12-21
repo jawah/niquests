@@ -813,7 +813,10 @@ class AsyncSession(Session):
                     ResourceWarning,
                 )
             await self.close()
-            self.resolver = self.resolver.recycle()
+            resolver = self.resolver.recycle()
+            if resolver is not self.resolver:
+                self.resolver = resolver
+                self._own_resolver = True
             self.mount(
                 "https://",
                 AsyncHTTPAdapter(

@@ -11,7 +11,7 @@ from niquests.packages.urllib3.exceptions import InsecureRequestWarning
 from niquests import AsyncSession, Session
 from niquests._compat import HAS_LEGACY_URLLIB3
 from niquests.exceptions import ConnectionError
-from niquests.utils import is_ipv4_address, is_ipv6_address
+from niquests.utils import create_async_resolver, create_resolver, is_ipv4_address, is_ipv6_address
 
 if not HAS_LEGACY_URLLIB3:
     from urllib3 import AsyncResolverDescription, HttpVersion, ResolverDescription
@@ -128,6 +128,45 @@ class TestResolvers:
                 r = await s.get(url)
             assert r.json()["headers"]["Host"] == urlsplit(url).netloc
             assert r.conn_info.destination_address[0] == "127.0.0.1"
+
+    def test_recycle_external_resolver(self, httpbin):
+        url = f"http://niquests.test:{urlsplit(httpbin()).port}/headers"
+        resolver = create_resolver("in-memory://default?hosts=niquests.test:127.0.0.1")
+        with Session(resolver=resolver, disable_ipv6=True) as s:
+            s.trust_env = False
+            assert s.get(url).status_code == 200
+        assert resolver.is_available()
+
+        with Session(resolver=resolver, disable_ipv6=True) as s:
+            s.trust_env = False
+            assert s.get(url).status_code == 200
+            resolver.close()
+            with pytest.warns(UserWarning, match="externally instantiated resolver was closed"):
+                r = s.get(url)
+            assert r.json()["headers"]["Host"] == urlsplit(url).netloc
+            assert s.resolver is not resolver
+            assert not resolver.is_available()
+        assert not s.resolver.is_available()
+
+    @pytest.mark.asyncio
+    async def test_async_recycle_external_resolver(self, httpbin):
+        url = f"http://niquests.test:{urlsplit(httpbin()).port}/headers"
+        resolver = create_async_resolver("in-memory://default?hosts=niquests.test:127.0.0.1")
+        async with AsyncSession(resolver=resolver, disable_ipv6=True) as s:
+            s.trust_env = False
+            assert (await s.get(url)).status_code == 200
+        assert resolver.is_available()
+
+        async with AsyncSession(resolver=resolver, disable_ipv6=True) as s:
+            s.trust_env = False
+            assert (await s.get(url)).status_code == 200
+            await resolver.close()
+            with pytest.warns(ResourceWarning, match="externally instantiated resolver was closed"):
+                r = await s.get(url)
+            assert r.json()["headers"]["Host"] == urlsplit(url).netloc
+            assert s.resolver is not resolver
+            assert not resolver.is_available()
+        assert not s.resolver.is_available()
 
     @pytest.mark.parametrize("session", (Session, AsyncSession))
     def test_invalid_resolver(self, session):
