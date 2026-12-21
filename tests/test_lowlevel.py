@@ -1089,3 +1089,290 @@ async def test_async_tls_client_certificate_is_per_request(tls_server):
         first = await session.get(tls_server.url, cert=cert)
         assert first.headers.get("X-Client-Cert") == tls_server.fingerprint
         assert "X-Client-Cert" not in (await session.get(tls_server.url)).headers
+
+
+@pytest.mark.parametrize("adapter", (niquests.adapters.HTTPAdapter, niquests.adapters.AsyncHTTPAdapter))
+def test_negative_retries(adapter):
+    with pytest.raises(ValueError, match="retries count"):
+        adapter(max_retries=-1)
+
+
+@pytest.fixture(
+    params=[
+        ("direct", 0, niquests.ConnectionError),
+        ("direct", False, niquests.ConnectionError),
+        ("direct", True, niquests.packages.urllib3.exceptions.ConnectTimeoutError),
+        ("direct", niquests.RetryConfiguration(total=False), niquests.packages.urllib3.exceptions.ConnectTimeoutError),
+        ("proxy", 0, niquests.exceptions.ProxyError),
+        ("proxy", False, niquests.exceptions.ProxyError),
+        ("proxy", niquests.RetryConfiguration(total=False), niquests.exceptions.ProxyError),
+    ],
+    ids=["direct", "direct-false", "direct-true", "direct-disabled", "proxy", "proxy-false", "proxy-disabled"],
+)
+def connect_failure(request):
+    import socket
+
+    route, retries, error = request.param
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        url = f"http://127.0.0.1:{sock.getsockname()[1]}/"
+        proxies = {"http": url} if route == "proxy" else {}
+        yield url, retries, proxies, error
+
+
+def test_connect_failure(connect_failure):
+    url, retries, proxies, error = connect_failure
+    with niquests.Session(retries=retries, timeout=(0.5, 1, 2)) as s:
+        s.trust_env = False
+        with pytest.raises(error):
+            s.get(url, proxies=proxies)
+
+
+@pytest.mark.asyncio
+async def test_async_connect_failure(connect_failure):
+    url, retries, proxies, error = connect_failure
+    async with niquests.AsyncSession(retries=retries, timeout=(0.5, 1, 2)) as s:
+        s.trust_env = False
+        with pytest.raises(error):
+            await s.get(url, proxies=proxies)
+
+
+@pytest.mark.parametrize("retries", (False, niquests.RetryConfiguration(total=False)))
+def test_untrusted_certificate_without_retries(tls_server, retries):
+    with niquests.Session(retries=retries, timeout=5) as s:
+        with pytest.raises(niquests.exceptions.SSLError):
+            s.get(tls_server.url)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retries", (False, niquests.RetryConfiguration(total=False)))
+async def test_async_untrusted_certificate_without_retries(tls_server, retries):
+    async with niquests.AsyncSession(retries=retries, timeout=5) as s:
+        with pytest.raises(niquests.exceptions.SSLError):
+            await s.get(tls_server.url)
+
+
+@pytest.mark.asyncio
+async def test_async_invalid_request(httpbin):
+    async with niquests.AsyncSession(timeout=5) as s:
+        with pytest.raises(niquests.exceptions.InvalidURL):
+            await s.get(httpbin("get"), proxies={"http": "http://127.0.0.1:80000"})
+        with pytest.raises(niquests.exceptions.InvalidHeader):
+            await s.get(httpbin("get"), headers={"foo": " bar"})
+
+
+@pytest.mark.asyncio
+async def test_async_invalid_retry_after():
+    response = "HTTP/1.1 503 Service Unavailable\r\nRetry-After: bad\r\nContent-Length: 0\r\n\r\n"
+    with Server.text_response_server(response, request_timeout=0.1) as (host, port):
+        async with niquests.AsyncSession(retries=1, timeout=5) as s:
+            with pytest.raises(niquests.exceptions.InvalidHeader, match="Retry-After"):
+                await s.get(f"http://{host}:{port}/")
+
+
+def test_wait_for_streamed_response(tls_server):
+    from concurrent.futures import ThreadPoolExecutor, wait
+
+    with niquests.Session(pool_maxsize=1, multiplexed=True, verify=tls_server.ca, timeout=5) as s:
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            with s.get(tls_server.url, stream=True) as first:
+                second = executor.submit(s.get, tls_server.url)
+                done, _ = wait([second], timeout=0.05)
+                assert not done
+                assert first.content == b"ok"
+            assert second.result(timeout=5).content == b"ok"
+
+
+@pytest.mark.asyncio
+async def test_async_wait_for_streamed_response(tls_server):
+    import asyncio
+
+    async with niquests.AsyncSession(pool_maxsize=1, multiplexed=True, verify=tls_server.ca, timeout=5) as s:
+        async with await s.get(tls_server.url, stream=True) as first:
+            second = asyncio.create_task(s.get(tls_server.url))
+            done, _ = await asyncio.wait([second], timeout=0.05)
+            assert not done
+            assert await first.content == b"ok"
+        assert (await asyncio.wait_for(second, timeout=5)).content == b"ok"
+
+
+@pytest.fixture
+def h2_server(request):
+    """A loopback HTTP/2 peer with one stream per connection at a time."""
+    import socket
+    import ssl
+
+    import trustme
+    from jh2.config import H2Configuration
+    from jh2.connection import H2Connection
+    from jh2.events import RequestReceived
+    from jh2.settings import SettingCodes
+
+    mode = getattr(request, "param", "success")
+    ca = trustme.CA()
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ca.issue_cert("127.0.0.1").configure_cert(context)
+    context.set_alpn_protocols(["h2"])
+    streams = []
+    release = threading.Event()
+
+    def handler(sock):
+        sock.settimeout(5)
+        if mode == "proxy":
+            with sock.makefile("rb") as tunnel:
+                assert tunnel.readline().startswith(b"CONNECT ")
+                parse_headers(tunnel)
+            sock.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+
+        if mode == "untrusted" and streams:
+            trustme.CA().issue_cert("127.0.0.1").configure_cert(context)
+            with pytest.raises(OSError):
+                context.wrap_socket(sock, server_side=True).close()
+            return
+
+        with context.wrap_socket(sock, server_side=True) as conn:
+            h2 = H2Connection(config=H2Configuration(client_side=False))
+            h2.initiate_connection()
+            h2.update_settings({SettingCodes.MAX_CONCURRENT_STREAMS: 1})
+            conn.sendall(h2.data_to_send())
+            while True:
+                data = conn.recv(65535)
+                if not data:
+                    return
+                for event in h2.receive_data(data):
+                    if not isinstance(event, RequestReceived):
+                        continue
+                    streams.append(event.stream_id)
+                    if mode == "disconnect":
+                        return
+                    if mode == "timeout":
+                        release.wait(5)
+                        return
+                    if mode == "success":
+                        headers = [(":status", "200")]
+                    else:
+                        headers = [(":status", "503"), ("retry-after", "bad" if mode == "invalid" else "0")]
+                    h2.send_headers(event.stream_id, headers, end_stream=True)
+                    if mode in ("refused", "proxy", "untrusted", "connect_timeout"):
+                        # GOAWAY forces the retry onto a new connection.
+                        if mode == "connect_timeout":
+                            # On macOS a bound port without a listener makes connect time out.
+                            server.server_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                            server.server_sock.close()
+                            reserved.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                            reserved.bind((host, port))
+                        elif mode != "untrusted":
+                            server.server_sock.close()
+                        h2.close_connection()
+                        conn.sendall(h2.data_to_send())
+                        return
+                conn.sendall(h2.data_to_send())
+                if (mode == "invalid" and streams) or len(streams) == 2:
+                    release.wait(5)
+                    return
+
+    server = Server(handler, host="127.0.0.1", requests_to_handle=2 if mode == "untrusted" else 1)
+    with server as (host, port), socket.socket() as reserved:
+        kwargs = {"multiplexed": True, "verify": ca.cert_pem.bytes(), "timeout": 0.5 if mode == "timeout" else 5}
+        if mode == "connect_timeout":
+            kwargs["timeout"] = (0.5, 2, 3)
+        if mode == "proxy":
+            kwargs["proxies"] = {"https": f"http://{host}:{port}"}
+        try:
+            yield f"https://{host}:{port}/", kwargs, streams
+        finally:
+            release.set()
+
+
+def test_h2_saturated_pool(h2_server):
+    url, kwargs, streams = h2_server
+    with niquests.Session(pool_maxsize=1, **kwargs) as s:
+        first = s.get(url)
+        assert first.lazy
+        second = s.get(url)
+        assert not first.lazy
+        assert second.lazy
+        s.gather()
+        assert first.status_code == second.status_code == 200
+        assert streams == [1, 3]
+
+
+@pytest.mark.asyncio
+async def test_async_h2_saturated_pool(h2_server):
+    url, kwargs, streams = h2_server
+    async with niquests.AsyncSession(pool_maxsize=1, **kwargs) as s:
+        first = await s.get(url)
+        assert first.lazy
+        second = await s.get(url)
+        assert not first.lazy
+        assert second.lazy
+        await s.gather()
+        assert first.status_code == second.status_code == 200
+        assert streams == [1, 3]
+
+
+_gather_errors = pytest.mark.parametrize(
+    "h2_server,retries,error",
+    [
+        ("disconnect", False, niquests.ConnectionError),
+        ("timeout", False, niquests.ReadTimeout),
+        ("invalid", 1, niquests.exceptions.InvalidHeader),
+        ("refused", 1, niquests.ConnectionError),
+        pytest.param(
+            "connect_timeout",
+            1,
+            niquests.ConnectTimeout,
+            marks=pytest.mark.skipif(sys.platform != "darwin", reason="Requires macOS behavior on a bound, non-listening port"),
+        ),
+        pytest.param(
+            "refused",
+            niquests.RetryConfiguration(total=1, connect=False),
+            niquests.packages.urllib3.exceptions.NewConnectionError,
+            id="refused-no-connect-retry",
+        ),
+        ("untrusted", 1, niquests.exceptions.SSLError),
+        ("proxy", 1, niquests.exceptions.ProxyError),
+        pytest.param(
+            "proxy",
+            niquests.RetryConfiguration(total=1, connect=False),
+            niquests.exceptions.ProxyError,
+            id="proxy-no-connect-retry",
+        ),
+    ],
+    indirect=["h2_server"],
+)
+
+
+@_gather_errors
+@pytest.mark.parametrize("targeted", (True, False))
+def test_h2_gather_failure(h2_server, retries, error, targeted):
+    url, kwargs, streams = h2_server
+    with niquests.Session(retries=retries, **kwargs) as s:
+        s.trust_env = False
+        r = s.get(url)
+        assert r.lazy
+        with pytest.raises(error) as exc:
+            if targeted:
+                s.gather(r)
+            else:
+                s.gather()
+        assert type(exc.value) is error
+        assert streams == [1]
+
+
+@pytest.mark.asyncio
+@_gather_errors
+@pytest.mark.parametrize("targeted", (True, False))
+async def test_async_h2_gather_failure(h2_server, retries, error, targeted):
+    url, kwargs, streams = h2_server
+    async with niquests.AsyncSession(retries=retries, **kwargs) as s:
+        s.trust_env = False
+        r = await s.get(url)
+        assert r.lazy
+        with pytest.raises(error) as exc:
+            if targeted:
+                await s.gather(r)
+            else:
+                await s.gather()
+        assert type(exc.value) is error
+        assert streams == [1]

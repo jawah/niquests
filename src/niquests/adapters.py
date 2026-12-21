@@ -159,6 +159,19 @@ def _split_client_pem(pem: str) -> tuple[str, str]:
     return pem[: key.start()] + pem[key.end() :], key.group()
 
 
+def _normalize_retries(max_retries: RetryType) -> RetryType:
+    if max_retries is True:
+        return False  # Preserve the historical behavior for True.
+    if hasattr(max_retries, "get_backoff_time"):
+        return urllib3_ensure_type(max_retries)  # type: ignore[type-var]
+    if max_retries < 0:
+        raise ValueError("configured retries count is invalid. you must specify a positive or zero integer value.")
+    # Requests treats False and zero alike, while an explicit Retry keeps its own policy.
+    if max_retries == 0:
+        return Retry(0, read=False)
+    return Retry.from_int(max_retries)
+
+
 class BaseAdapter:
     """The Base Transport Adapter"""
 
@@ -336,17 +349,7 @@ class HTTPAdapter(BaseAdapter):
         allow_incoming_cookies: bool = True,
         tls_configuration: TLSConfiguration | None = None,
     ):
-        if isinstance(max_retries, bool):
-            self.max_retries: RetryType = False
-        elif hasattr(max_retries, "get_backoff_time"):
-            self.max_retries = urllib3_ensure_type(max_retries)  # type: ignore[type-var]
-        else:
-            if max_retries < 0:
-                raise ValueError("configured retries count is invalid. you must specify a positive or zero integer value.")
-            self.max_retries = Retry.from_int(max_retries)
-            # Kept for backward compatibility.
-            if max_retries == 0:
-                self.max_retries.read = False
+        self.max_retries = _normalize_retries(max_retries)
         self.config: typing.MutableMapping[str, typing.Any] = {}
         self.proxy_manager: typing.MutableMapping[str, ProxyManager] = {}
 
@@ -1396,17 +1399,7 @@ class AsyncHTTPAdapter(AsyncBaseAdapter):
         allow_incoming_cookies: bool = True,
         tls_configuration: TLSConfiguration | None = None,
     ):
-        if isinstance(max_retries, bool):
-            self.max_retries: RetryType = False
-        elif hasattr(max_retries, "get_backoff_time"):
-            self.max_retries = urllib3_ensure_type(max_retries)  # type: ignore[type-var]
-        else:
-            if max_retries < 0:
-                raise ValueError("configured retries count is invalid. you must specify a positive or zero integer value.")
-            self.max_retries = Retry.from_int(max_retries)
-            # Kept for backward compatibility.
-            if max_retries == 0:
-                self.max_retries.read = False
+        self.max_retries = _normalize_retries(max_retries)
 
         self.config: typing.MutableMapping[str, typing.Any] = {}
         self.proxy_manager: typing.MutableMapping[str, AsyncProxyManager] = {}
