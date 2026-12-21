@@ -1571,6 +1571,16 @@ class Response:
 
         return str(self.content, self.encoding, errors="replace")
 
+    def _json_utf8_fallback(self, content: bytes, kwargs: dict[str, typing.Any]) -> typing.Any:
+        # A failed guess must not change how subsequent reads interpret a binary body.
+        try:
+            result = _json.loads(content.decode("utf-8", errors="replace"), **kwargs)
+        except _json.JSONDecodeError:
+            raise RequestsJSONDecodeError("response content is not JSON", "", 0) from None
+
+        self.encoding = "utf-8"
+        return result
+
     def json(self, **kwargs: typing.Any) -> typing.Any:
         r"""Returns the json-encoded content of a response, if any.
 
@@ -1583,10 +1593,7 @@ class Response:
             raise RequestsJSONDecodeError("response content is not JSON", "", 0)
 
         if not self.encoding:
-            # No encoding set. JSON RFC 4627 section 3 states we should expect
-            # UTF-8, -16 or -32. Detect which one to use; If the detection or
-            # decoding fails, fall back to `self.text` (using charset_normalizer to make
-            # a best guess).
+            # Detect UTF-8, UTF-16 or UTF-32 before trying the UTF-8 fallback.
             encoding_guess = from_bytes(
                 self.content,
                 cp_isolation=[
@@ -1607,8 +1614,7 @@ class Response:
                     return _json.loads(str(encoding_guess), **kwargs)
                 except _json.JSONDecodeError as e:
                     raise RequestsJSONDecodeError(e.msg, e.doc, e.pos)
-            else:
-                self.encoding = "utf-8"  # try Unicode anyway[...]
+            return self._json_utf8_fallback(self.content, kwargs)
 
         plain_content = self.text
 
@@ -2003,10 +2009,7 @@ class AsyncResponse(Response):
             raise RequestsJSONDecodeError("response content is not JSON", "", 0)
 
         if not self.encoding:
-            # No encoding set. JSON RFC 4627 section 3 states we should expect
-            # UTF-8, -16 or -32. Detect which one to use; If the detection or
-            # decoding fails, fall back to `self.text` (using charset_normalizer to make
-            # a best guess).
+            # Detect UTF-8, UTF-16 or UTF-32 before trying the UTF-8 fallback.
             encoding_guess = from_bytes(
                 content,
                 cp_isolation=[
@@ -2027,8 +2030,7 @@ class AsyncResponse(Response):
                     return _json.loads(str(encoding_guess), **kwargs)
                 except _json.JSONDecodeError as e:
                     raise RequestsJSONDecodeError(e.msg, e.doc, e.pos)
-            else:
-                self.encoding = "utf-8"
+            return self._json_utf8_fallback(content, kwargs)
 
         plain_content = await self.text
 

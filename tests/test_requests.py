@@ -14,7 +14,6 @@ from collections.abc import MutableMapping
 from http import cookiejar as cookielib
 from http.cookies import Morsel
 from io import StringIO
-from json import JSONDecodeError
 from pathlib import Path
 from unittest import mock
 from urllib.parse import urlparse
@@ -47,7 +46,6 @@ from niquests.exceptions import (
     MissingSchema,
     ProxyError,
     ReadTimeout,
-    RequestException,
     RetryError,
     Timeout,
     TooManyRedirects,
@@ -1071,6 +1069,8 @@ class TestRequests:
 
             with pytest.raises(niquests.exceptions.StreamConsumedError):
                 iterator(16)
+            with pytest.raises(RuntimeError, match="already consumed"):
+                r.content
 
     @pytest.mark.parametrize("raw", (True, False))
     def test_empty_download_progress(self, httpbin, raw):
@@ -1088,6 +1088,11 @@ class TestRequests:
                 next(r.iter_content(16))
             assert r.download_progress.any_error
             assert not r.download_progress.is_completed
+
+    def test_content_invalid_gzip(self, httpbin):
+        with niquests.get(httpbin("response-headers?Content-Encoding=gzip"), stream=True) as r:
+            with pytest.raises(ContentDecodingError):
+                r.content
 
     @pytest.mark.parametrize(
         "url, params",
@@ -3333,26 +3338,6 @@ class TestPreparingURLs:
 
         assert session_cls.call_args[1]["json_encoder"] is encoder
         assert session_cls.call_args[1]["tls_configuration"] is tls_configuration
-
-    @pytest.mark.xfail
-    def test_json_decode_compatibility(self, httpbin):
-        r = niquests.get(httpbin("bytes/20"))
-        with pytest.raises(niquests.exceptions.JSONDecodeError) as excinfo:
-            r.json()
-        assert isinstance(excinfo.value, RequestException)
-        assert isinstance(excinfo.value, JSONDecodeError)
-        # todo: werkzeug/httpbin bug with bytes output.
-        assert r.text is None
-        assert excinfo.value.doc == ""
-
-    @pytest.mark.xfail
-    def test_json_decode_persists_doc_attr(self, httpbin):
-        r = niquests.get(httpbin("bytes/20"))
-        with pytest.raises(niquests.exceptions.JSONDecodeError) as excinfo:
-            r.json()
-        # todo: werkzeug/httpbin bug with bytes output.
-        assert excinfo.value.doc == ""
-        assert r.text is None
 
     def test_http_version_forwarded(self, httpbin):
         r = niquests.get(httpbin("get"))

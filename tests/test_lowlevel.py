@@ -108,6 +108,22 @@ async def test_async_interrupted_download(interrupted_download, raw):
             assert not r.download_progress.is_completed
 
 
+def test_interrupted_content(interrupted_download):
+    url, error = interrupted_download
+    with niquests.get(url, stream=True, timeout=(5, 1)) as r:
+        with pytest.raises(error):
+            r.content
+
+
+@pytest.mark.asyncio
+async def test_async_interrupted_content(interrupted_download):
+    url, error = interrupted_download
+    async with niquests.AsyncSession() as s:
+        async with await s.get(url, stream=True, timeout=(5, 1)) as r:
+            with pytest.raises(error):
+                await r.content
+
+
 def test_chunked_upload_uses_only_specified_host_header():
     """Ensure we use only the specified Host header for chunked niquests."""
     close_server = threading.Event()
@@ -568,20 +584,112 @@ def test_fragment_update_on_redirect():
         close_server.set()
 
 
-def test_json_decode_compatibility_for_alt_utf_encodings():
+def json_response_server(body, content_type="application/octet-stream"):
     def response_handler(sock):
-        consume_socket_content(sock, timeout=0.5)
-        sock.send(b'HTTP/1.1 200 OK\r\nContent-Length: 18\r\n\r\n\xff\xfe{\x00"\x00K0"\x00=\x00"\x00\xab0"\x00\r\n')
+        consume_socket_content(sock, timeout=0.1)
+        headers = f"HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {len(body)}\r\n\r\n"
+        sock.sendall(headers.encode("ascii") + body)
 
-    close_server = threading.Event()
-    server = Server(response_handler, wait_to_close_event=close_server)
+    return Server(response_handler)
 
-    with server as (host, port):
-        url = f"http://{host}:{port}/"
-        r = niquests.get(url)
-    r.encoding = None
+
+@pytest.mark.parametrize("encoding", ("utf-16", "utf-32"))
+def test_json_alt_utf_encodings(encoding):
+    with json_response_server('{"か":"カ"}'.encode(encoding)) as (host, port):
+        r = niquests.get(f"http://{host}:{port}/")
+        assert r.json() == {"か": "カ"}
+        assert r.text == '{"か":"カ"}'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("encoding", ("utf-16", "utf-32"))
+async def test_async_json_alt_utf_encodings(encoding):
+    with json_response_server('{"か":"カ"}'.encode(encoding)) as (host, port):
+        async with niquests.AsyncSession() as s:
+            async with await s.get(f"http://{host}:{port}/", stream=True) as r:
+                assert await r.json() == {"か": "カ"}
+                assert await r.text == '{"か":"カ"}'
+
+
+@pytest.fixture(
+    params=[
+        ("application/json", b"", ""),
+        ("application/json", b'{"value":}', '{"value":}'),
+        ("application/octet-stream", '{"か"="カ"}'.encode("utf-16"), '{"か"="カ"}'),
+        ("application/octet-stream; charset=base64", b"AAEC", None),
+        ("application/octet-stream", bytes(range(256)), None),
+    ],
+    ids=["empty", "malformed", "utf-16", "non-text", "binary"],
+)
+def invalid_json_response(request):
+    content_type, body, text = request.param
+    with json_response_server(body, content_type) as (host, port):
+        yield f"http://{host}:{port}/", text
+
+
+def test_json_decode_compatibility(invalid_json_response):
+    url, text = invalid_json_response
+    r = niquests.get(url)
     with pytest.raises(niquests.exceptions.JSONDecodeError) as excinfo:
         r.json()
     assert isinstance(excinfo.value, niquests.exceptions.RequestException)
     assert isinstance(excinfo.value, JSONDecodeError)
-    assert r.text not in str(excinfo.value)
+    assert r.text == text
+    assert excinfo.value.doc == (text or "")
+    if text:
+        assert text not in str(excinfo.value)
+
+
+@pytest.mark.asyncio
+async def test_async_json_decode_compatibility(invalid_json_response):
+    url, text = invalid_json_response
+    async with niquests.AsyncSession() as s:
+        async with await s.get(url, stream=True) as r:
+            with pytest.raises(niquests.exceptions.JSONDecodeError) as excinfo:
+                await r.json()
+            assert isinstance(excinfo.value, niquests.exceptions.RequestException)
+            assert isinstance(excinfo.value, JSONDecodeError)
+            assert await r.text == text
+            assert excinfo.value.doc == (text or "")
+            if text:
+                assert text not in str(excinfo.value)
+
+
+def test_binary_response_text():
+    with json_response_server(bytes(range(256))) as (host, port):
+        r = niquests.get(f"http://{host}:{port}/")
+        assert r.text is None
+        with pytest.raises(niquests.exceptions.JSONDecodeError):
+            r.json()
+        assert r.encoding is None
+        assert r.text is None
+
+
+@pytest.mark.asyncio
+async def test_async_binary_response_text():
+    with json_response_server(bytes(range(256))) as (host, port):
+        async with niquests.AsyncSession() as s:
+            async with await s.get(f"http://{host}:{port}/", stream=True) as r:
+                assert await r.text is None
+                with pytest.raises(niquests.exceptions.JSONDecodeError):
+                    await r.json()
+                assert r.encoding is None
+                assert await r.text is None
+
+
+@pytest.mark.parametrize("content_type", ("application/json", "application/octet-stream"))
+def test_json_utf8_replacement(content_type):
+    with json_response_server(b'{"value":"\xff"}', content_type) as (host, port):
+        r = niquests.get(f"http://{host}:{port}/")
+        assert r.json() == {"value": "\ufffd"}
+        assert r.text == '{"value":"\ufffd"}'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("content_type", ("application/json", "application/octet-stream"))
+async def test_async_json_utf8_replacement(content_type):
+    with json_response_server(b'{"value":"\xff"}', content_type) as (host, port):
+        async with niquests.AsyncSession() as s:
+            async with await s.get(f"http://{host}:{port}/", stream=True) as r:
+                assert await r.json() == {"value": "\ufffd"}
+                assert await r.text == '{"value":"\ufffd"}'

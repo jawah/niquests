@@ -85,6 +85,8 @@ async def test_async_stream_gzip(httpbin, raw):
 
             with pytest.raises(niquests.exceptions.StreamConsumedError):
                 await iterator(16)
+            with pytest.raises(RuntimeError, match="already consumed"):
+                await r.content
 
 
 @pytest.mark.asyncio
@@ -109,6 +111,14 @@ async def test_async_stream_invalid_gzip(httpbin):
                 await chunks.__anext__()
             assert r.download_progress.any_error
             assert not r.download_progress.is_completed
+
+
+@pytest.mark.asyncio
+async def test_async_content_invalid_gzip(httpbin):
+    async with AsyncSession() as s:
+        async with await s.get(httpbin("response-headers?Content-Encoding=gzip"), stream=True) as r:
+            with pytest.raises(niquests.exceptions.ContentDecodingError):
+                await r.content
 
 
 @pytest.mark.usefixtures("requires_traefik_tls")
