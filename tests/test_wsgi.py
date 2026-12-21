@@ -44,7 +44,13 @@ def sse_events():
     def generate():
         for i in range(3):
             yield f"event: message\ndata: event {i}\nid: {i}\n\n"
-        yield "event: done\ndata: finished\n\n"
+        yield ": heartbeat\r\n\r\n"
+        yield "retry: 1500\r\ndata: first\r\nda"
+        yield "ta:\r\ndata:  last\r\n\r\n"
+        yield "event: done\nid: bad\x00id\nretry: invalid\nunknown: ignored\ndata: finished\n\n"
+        yield b"data: caf\xc3"
+        yield b""
+        yield b"\xa9\r\n\r\nid:\ndata: reset\n\ndata: last\r\r"
 
     return FlaskResponse(generate(), mimetype="text/event-stream")
 
@@ -128,6 +134,50 @@ def test_wsgi_stream_response():
             ...
 
 
+@pytest.mark.parametrize("stream", (True, False))
+def test_wsgi_deferred_start_response(stream):
+    def generate(environ, start_response):
+        start_response("201 Created", [("Content-Type", "text/plain")])
+        yield b"hello "
+        yield b"world"
+
+    with Session(app=generate) as s:
+        resp = s.get("/hello", stream=stream)
+        assert resp.status_code == 201
+        assert resp.headers["Content-Type"] == "text/plain"
+        assert resp.content == b"hello world"
+
+
+def test_wsgi_close_deferred_response():
+    closed = False
+
+    def generate(environ, start_response):
+        nonlocal closed
+        start_response("200 OK", [])
+        try:
+            yield b"first"
+            pytest.fail("The rest of the response should not be read")
+        finally:
+            closed = True
+
+    with Session(app=generate) as s:
+        resp = s.get("/", stream=True)
+        assert not closed
+        resp.close()
+        assert closed
+
+
+def test_wsgi_missing_start_response():
+    from niquests.packages.urllib3.exceptions import MaxRetryError
+
+    def generate(environ, start_response):
+        yield b"missing headers"
+
+    with Session(app=generate, retries=0) as s:
+        with pytest.raises(MaxRetryError, match="start_response"):
+            s.get("/")
+
+
 def test_wsgi_sse():
     with Session(app=app) as s:
         resp = s.get("sse://default/sse-events")
@@ -145,13 +195,47 @@ def test_wsgi_sse():
             assert isinstance(event, ServerSentEvent)
             events.append(event)
 
-        assert len(events) == 4
+        assert len(events) == 8
         assert events[0].data == "event 0"
         assert events[0].event == "message"
         assert events[0].id == "0"
-        assert events[3].event == "done"
-        assert events[3].data == "finished"
+        assert events[3].data == "first\n\n last"
+        assert events[3].retry == 1500
+        assert events[4].event == "done"
+        assert events[4].data == "finished"
+        assert events[4].id == "2"
+        assert events[4].retry is None
+        assert [(e.data, e.id) for e in events[5:]] == [("café", "2"), ("reset", ""), ("last", "")]
         assert ext.closed is True
+
+
+@pytest.mark.parametrize("ending", (b"\r\n", b"\n", b"\r"))
+def test_wsgi_sse_line_endings(ending):
+    def events(environ, start_response):
+        start_response("200 OK", [("Content-Type", "text/event-stream")])
+        yield b"\xef"
+        yield b"\xbb\xbfdata: a\xe2\x80\xa8b" + ending + b"data: c" + ending * 2
+
+    with Session(app=events) as s:
+        resp = s.get("sse://default/events")
+        assert resp.extension.next_payload().data == "a\u2028b\nc"
+        assert resp.extension.next_payload() is None
+
+
+def test_wsgi_sse_deferred_start_response():
+    def events(environ, start_response):
+        start_response("200 OK", [("Content-Type", "text/event-stream")])
+        yield b"data: first\r"
+        yield b"\n\r"
+        yield b"\ndata: second\n\rdata: incomplete\n"
+
+    with Session(app=events) as s:
+        resp = s.get("sse://default/events")
+        assert resp.status_code == 200
+        assert resp.headers["Content-Type"] == "text/event-stream"
+        assert resp.extension.next_payload().data == "first"
+        assert resp.extension.next_payload().data == "second"
+        assert resp.extension.next_payload() is None
 
 
 def test_wsgi_sse_send_forbidden():
@@ -170,12 +254,12 @@ def test_wsgi_sse_close():
         resp = s.get("sse://default/sse-events")
         ext = resp.extension
 
-        # Read one event then close early
-        event = ext.next_payload()
-        assert isinstance(event, ServerSentEvent)
-
+        assert ext.next_payload(raw=True) == "event: message\ndata: event 0\nid: 0\n\n"
         ext.close()
         assert ext.closed is True
+        ext.close()
+        with pytest.raises(OSError, match="closed"):
+            ext.next_payload()
 
 
 def test_wsgi_websocket_not_supported():

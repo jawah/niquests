@@ -6,6 +6,7 @@ import typing
 
 from ....packages.urllib3.contrib.webextensions._async.sse import AsyncServerSideEventExtensionFromHTTP
 from ....packages.urllib3.contrib.webextensions.sse import ServerSentEvent
+from .._sse import _SSEParser
 
 
 class ASGISSEExtension(AsyncServerSideEventExtensionFromHTTP):
@@ -17,8 +18,7 @@ class ASGISSEExtension(AsyncServerSideEventExtensionFromHTTP):
 
     def __init__(self) -> None:
         self._closed = False
-        self._buffer: str = ""
-        self._last_event_id: str | None = None
+        self._parser = _SSEParser()
         self._response_queue: asyncio.Queue[dict[str, typing.Any] | None] | None = None
         self._task: asyncio.Task[None] | None = None
 
@@ -77,87 +77,28 @@ class ASGISSEExtension(AsyncServerSideEventExtensionFromHTTP):
             raise OSError("The SSE extension is closed")
 
         while True:
-            # Check if we already have a complete event in the buffer
-            sep_idx = self._buffer.find("\n\n")
-            if sep_idx == -1:
-                sep_idx = self._buffer.find("\r\n\r\n")
-                if sep_idx != -1:
-                    sep_len = 4
-                else:
-                    sep_len = 2
-            else:
-                sep_len = 2
+            event = self._parser.next_payload(raw)
+            if event is not None:
+                return event
 
-            if sep_idx != -1:
-                raw_event = self._buffer[:sep_idx]
-                self._buffer = self._buffer[sep_idx + sep_len :]
-
-                event = self._parse_event(raw_event)
-
-                if event is not None:
-                    if raw:
-                        return raw_event + "\n\n"
-                    return event
-
-                # Empty event (e.g. just comments), try next
-                continue
-
-            # Need more data from the ASGI response queue
             chunk = await self._read_chunk()
             if chunk is None:
                 self._closed = True
                 return None
+            self._parser.buffer.extend(chunk)
 
-            self._buffer += chunk
-
-    async def _read_chunk(self) -> str | None:
+    async def _read_chunk(self) -> bytes | None:
         """Read the next body chunk from the ASGI response."""
         if self._response_queue is None:
             return None
 
         message = await self._response_queue.get()
-        if message is None:
+        if message is None or message["type"] != "http.response.body":
             return None
-        if message["type"] == "http.response.body":
-            body = message.get("body", b"")
-            if body:
-                return body.decode("utf-8")
+        body = message.get("body", b"")
+        if body or message.get("more_body", False):
+            return body
         return None
-
-    def _parse_event(self, raw_event: str) -> ServerSentEvent | None:
-        """Parse a raw SSE event block into a ServerSentEvent."""
-        kwargs: dict[str, typing.Any] = {}
-
-        for line in raw_event.splitlines():
-            if not line or line.startswith(":"):
-                continue
-            key, _, value = line.partition(":")
-            if key not in {"event", "data", "retry", "id"}:
-                continue
-            if value.startswith(" "):
-                value = value[1:]
-            if key == "id":
-                if "\u0000" in value:
-                    continue
-            if key == "retry":
-                try:
-                    value = int(value)  # type: ignore[assignment]
-                except (ValueError, TypeError):
-                    continue
-            kwargs[key] = value
-
-        if not kwargs:
-            return None
-
-        if "id" not in kwargs and self._last_event_id is not None:
-            kwargs["id"] = self._last_event_id
-
-        event = ServerSentEvent(**kwargs)
-
-        if event.id:
-            self._last_event_id = event.id
-
-        return event
 
     async def close(self) -> None:
         """Close the SSE stream and clean up the app task."""

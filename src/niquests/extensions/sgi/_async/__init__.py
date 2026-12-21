@@ -671,12 +671,11 @@ class ThreadAsyncServerGatewayInterface(BaseAdapter):
                 shutdown_complete.set()
 
         async def run_lifespan() -> None:
-            try:
+            # Apps without lifespan support may return or raise. Only an explicit
+            # lifespan.startup.failed message signals a startup failure.
+            with contextlib.suppress(Exception):
                 await self.app(scope, receive, send)
-            except Exception as e:
-                if not startup_complete.is_set():
-                    startup_failed.append(e)
-                    startup_complete.set()
+            startup_complete.set()
 
         lifespan_task = asyncio.create_task(run_lifespan())
 
@@ -687,6 +686,8 @@ class ThreadAsyncServerGatewayInterface(BaseAdapter):
         if startup_failed:
             self._lifespan_startup_failed = startup_failed[0]
         self._lifespan_startup_complete.set()
+        if lifespan_task.done():
+            return
 
         # Wait for shutdown signal (loop.stop() will cancel this)
         try:

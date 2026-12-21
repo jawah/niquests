@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import typing
 from concurrent.futures import Future
 
@@ -12,77 +13,45 @@ if typing.TYPE_CHECKING:
     from ._async._sse import ASGISSEExtension
 
 
-class WSGISSEExtension(ServerSideEventExtensionFromHTTP):
-    """SSE extension for WSGI applications.
+# CRLF is one line ending, even when followed by a different kind of line ending.
+_EVENT_END = re.compile(rb"(?:\r\n|\r(?!\n)|\n){2}")
 
-    Reads from a WSGI response iterator, buffers text, and parses SSE events.
-    """
 
-    def __init__(self, generator: typing.Generator[bytes, None, None]) -> None:
-        self._generator = generator
-        self._closed = False
-        self._buffer: str = ""
+class _SSEParser:
+    """Frame complete events before decoding UTF-8 so chunks can split a character."""
+
+    def __init__(self) -> None:
+        self.buffer = bytearray()
+        self._search_from = 0
+        self._at_start = True
         self._last_event_id: str | None = None
 
-    @property
-    def closed(self) -> bool:
-        return self._closed
-
-    def next_payload(self, *, raw: bool = False) -> ServerSentEvent | str | None:
-        """Read and parse the next SSE event from the WSGI response.
-        Returns None when the stream ends."""
-        if self._closed:
-            raise OSError("The SSE extension is closed")
-
+    def next_payload(self, raw: bool) -> ServerSentEvent | str | None:
         while True:
-            # Check if we already have a complete event in the buffer
-            sep_idx = self._buffer.find("\n\n")
-            if sep_idx == -1:
-                sep_idx = self._buffer.find("\r\n\r\n")
-                if sep_idx != -1:
-                    sep_len = 4
-                else:
-                    sep_len = 2
-            else:
-                sep_len = 2
-
-            if sep_idx != -1:
-                raw_event = self._buffer[:sep_idx]
-                self._buffer = self._buffer[sep_idx + sep_len :]
-
-                event = self._parse_event(raw_event)
-
-                if event is not None:
-                    if raw:
-                        return raw_event + "\n\n"
-                    return event
-
-                # Empty event (e.g. just comments), try next
-                continue
-
-            # Need more data
-            chunk = self._read_chunk()
-            if chunk is None:
-                self._closed = True
+            boundary = _EVENT_END.search(self.buffer, self._search_from)
+            if boundary is None:
+                # A delimiter spanning chunks can start up to three bytes back.
+                self._search_from = max(0, len(self.buffer) - 3)
                 return None
 
-            self._buffer += chunk
+            encoding = "utf-8-sig" if self._at_start else "utf-8"
+            block = self.buffer[: boundary.start()].decode(encoding, errors="replace")
+            del self.buffer[: boundary.end()]
+            self._at_start = False
+            self._search_from = 0
 
-    def _read_chunk(self) -> str | None:
-        """Read the next chunk from the WSGI response iterator."""
-        try:
-            chunk = next(self._generator)
-            if chunk:
-                return chunk.decode("utf-8")
-            return None
-        except StopIteration:
-            return None
+            # Ignore blank lines, including a split LF after a terminating CR.
+            block = block.lstrip("\r\n")
+            event = self._parse_event(block)
+            if event is not None:
+                return block + "\n\n" if raw else event
 
     def _parse_event(self, raw_event: str) -> ServerSentEvent | None:
         """Parse a raw SSE event block into a ServerSentEvent."""
         kwargs: dict[str, typing.Any] = {}
+        data_lines: list[str] | None = None
 
-        for line in raw_event.splitlines():
+        for line in re.split(r"\r\n?|\n", raw_event):
             if not line or line.startswith(":"):
                 continue
             key, _, value = line.partition(":")
@@ -90,6 +59,11 @@ class WSGISSEExtension(ServerSideEventExtensionFromHTTP):
                 continue
             if value.startswith(" "):
                 value = value[1:]
+            if key == "data" and "data" in kwargs:
+                if data_lines is None:
+                    data_lines = [kwargs["data"]]
+                data_lines.append(value)
+                continue
             if key == "id":
                 if "\u0000" in value:
                     continue
@@ -103,15 +77,50 @@ class WSGISSEExtension(ServerSideEventExtensionFromHTTP):
         if not kwargs:
             return None
 
+        if data_lines is not None:
+            kwargs["data"] = "\n".join(data_lines)
+
         if "id" not in kwargs and self._last_event_id is not None:
             kwargs["id"] = self._last_event_id
 
         event = ServerSentEvent(**kwargs)
 
-        if event.id:
-            self._last_event_id = event.id
+        self._last_event_id = event.id
 
         return event
+
+
+class WSGISSEExtension(ServerSideEventExtensionFromHTTP):
+    """SSE extension for WSGI applications.
+
+    Reads from a WSGI response iterator, buffers bytes, and parses SSE events.
+    """
+
+    def __init__(self, generator: typing.Generator[bytes, None, None]) -> None:
+        self._generator = generator
+        self._closed = False
+        self._parser = _SSEParser()
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
+    def next_payload(self, *, raw: bool = False) -> ServerSentEvent | str | None:
+        """Read and parse the next SSE event from the WSGI response.
+        Returns None when the stream ends."""
+        if self._closed:
+            raise OSError("The SSE extension is closed")
+
+        while True:
+            event = self._parser.next_payload(raw)
+            if event is not None:
+                return event
+
+            chunk = next(self._generator, None)
+            if chunk is None:
+                self._closed = True
+                return None
+            self._parser.buffer.extend(chunk)
 
     def close(self) -> None:
         """Close the stream and release resources."""

@@ -608,7 +608,7 @@ class Session:
                 ),
             )
         if app is not None:
-            if hasattr(app, "__call__") and iscoroutinefunction(app.__call__):
+            if iscoroutinefunction(app) or (hasattr(app, "__call__") and iscoroutinefunction(app.__call__)):
                 adapter = ThreadAsyncServerGatewayInterface(
                     app=app,  # type: ignore[arg-type]
                     max_retries=retries,

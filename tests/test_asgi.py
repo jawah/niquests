@@ -64,7 +64,13 @@ async def sse_events():
     async def generate():
         for i in range(3):
             yield f"event: message\ndata: event {i}\nid: {i}\n\n"
-        yield "event: done\ndata: finished\n\n"
+        yield ": heartbeat\r\n\r\n"
+        yield "retry: 1500\r\ndata: first\r\nda"
+        yield "ta:\r\ndata:  last\r\n\r\n"
+        yield "event: done\nid: bad\x00id\nretry: invalid\nunknown: ignored\ndata: finished\n\n"
+        yield b"data: caf\xc3"
+        yield b""
+        yield b"\xa9\r\n\r\nid:\ndata: reset\n\ndata: last\r\r"
 
     return StreamingResponse(generate(), media_type="text/event-stream")
 
@@ -297,13 +303,59 @@ async def test_asgi_sse():
             assert isinstance(event, ServerSentEvent)
             events.append(event)
 
-        assert len(events) == 4
+        assert len(events) == 8
         assert events[0].data == "event 0"
         assert events[0].event == "message"
         assert events[0].id == "0"
-        assert events[3].event == "done"
-        assert events[3].data == "finished"
+        assert events[3].data == "first\n\n last"
+        assert events[3].retry == 1500
+        assert events[4].event == "done"
+        assert events[4].data == "finished"
+        assert events[4].id == "2"
+        assert events[4].retry is None
+        assert [(e.data, e.id) for e in events[5:]] == [("café", "2"), ("reset", ""), ("last", "")]
         assert ext.closed is True
+
+
+@pytest.mark.asyncio
+async def test_asgi_sse_final_body():
+    async def events(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200})
+        await send({"type": "http.response.body", "body": b"data: done\n\n"})
+
+    async with AsyncSession(app=events) as s:
+        resp = await s.get("sse://default/events")
+        assert (await resp.extension.next_payload()).data == "done"
+        assert await resp.extension.next_payload() is None
+        assert resp.extension.closed
+
+
+@pytest.mark.asyncio
+async def test_asgi_sse_closed_before_headers():
+    from niquests.packages.urllib3.exceptions import MaxRetryError
+
+    async def disconnect(scope, receive, send):
+        return
+
+    async with AsyncSession(app=disconnect, retries=0) as s:
+        with pytest.raises(MaxRetryError) as exc_info:
+            await s.get("sse://default/events")
+        assert isinstance(exc_info.value.reason, ConnectionError)
+        assert "before sending response headers" in str(exc_info.value.reason)
+
+
+@pytest.mark.asyncio
+async def test_asgi_sse_close():
+    async with AsyncSession(app=app) as s:
+        resp = await s.get("sse://default/sse-events")
+        ext = resp.extension
+
+        assert await ext.next_payload(raw=True) == "event: message\ndata: event 0\nid: 0\n\n"
+        await ext.close()
+        assert ext.closed is True
+        await ext.close()
+        with pytest.raises(OSError, match="closed"):
+            await ext.next_payload()
 
 
 @pytest.mark.asyncio
@@ -368,13 +420,73 @@ def test_thread_asgi_sse():
             assert isinstance(event, ServerSentEvent)
             events.append(event)
 
-        assert len(events) == 4
+        assert len(events) == 8
         assert events[0].data == "event 0"
         assert events[0].event == "message"
         assert events[0].id == "0"
-        assert events[3].event == "done"
-        assert events[3].data == "finished"
+        assert events[3].data == "first\n\n last"
+        assert events[3].retry == 1500
+        assert events[4].event == "done"
+        assert events[4].data == "finished"
+        assert events[4].id == "2"
+        assert events[4].retry is None
+        assert [(e.data, e.id) for e in events[5:]] == [("café", "2"), ("reset", ""), ("last", "")]
         assert ext.closed is True
+
+
+@pytest.mark.parametrize("reject_lifespan", (False, True))
+def test_thread_asgi_sse_function(reject_lifespan):
+    async def events(scope, receive, send):
+        if scope["type"] == "lifespan":
+            if reject_lifespan:
+                raise NotImplementedError
+            return
+        await send({"type": "http.response.start", "status": 200})
+        await send({"type": "http.response.body", "body": b"data: done\n\n"})
+
+    with Session(app=events) as s:
+        resp = s.get("sse://default/events")
+        assert resp.extension.next_payload().data == "done"
+        assert resp.extension.next_payload() is None
+
+
+def test_thread_asgi_lifespan_startup_failed():
+    async def failing_app(scope, receive, send):
+        assert (await receive())["type"] == "lifespan.startup"
+        await send({"type": "lifespan.startup.failed", "message": "startup failed"})
+
+    with Session(app=failing_app) as s:
+        with pytest.raises(RuntimeError, match="startup failed"):
+            s.get("/")
+
+
+def test_thread_asgi_sse_close():
+    with Session(app=app) as s:
+        resp = s.get("sse://default/sse-events")
+        ext = resp.extension
+
+        assert ext.next_payload(raw=True) == "event: message\ndata: event 0\nid: 0\n\n"
+        ext.close()
+        assert ext.closed is True
+        ext.close()
+        with pytest.raises(OSError, match="closed"):
+            ext.next_payload()
+
+
+def test_thread_asgi_sse_close_propagates_app_error():
+    async def events(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200})
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            raise RuntimeError("stream cleanup failed")
+
+    local_app = FastAPI()
+    local_app.mount("/events", events)
+    with Session(app=local_app) as s:
+        resp = s.get("sse://default/events/")
+        with pytest.raises(RuntimeError, match="stream cleanup failed"):
+            resp.extension.close()
 
 
 def test_thread_asgi_sse_send_forbidden():
