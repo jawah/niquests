@@ -59,6 +59,55 @@ def test_chunked_encoding_error():
         close_server.set()  # release server block
 
 
+@pytest.fixture(params=["disconnect", "timeout"])
+def interrupted_download(request):
+    release = threading.Event()
+    stall = request.param == "timeout"
+
+    def handler(sock):
+        consume_socket_content(sock, timeout=0.1)
+        sock.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\ndata")
+        if stall:
+            release.wait(5)
+
+    with Server(handler) as (host, port):
+        try:
+            error = niquests.exceptions.ConnectionError if stall else niquests.exceptions.ChunkedEncodingError
+            yield f"http://{host}:{port}", error
+        finally:
+            release.set()
+
+
+@pytest.mark.parametrize("raw", (True, False))
+def test_interrupted_download(interrupted_download, raw):
+    url, error = interrupted_download
+    with niquests.get(url, stream=True, timeout=(5, 1)) as r:
+        chunks = r.iter_raw(4) if raw else r.iter_content(4)
+        assert next(chunks) == b"data"
+        assert not r.download_progress.is_completed
+        with pytest.raises(error):
+            next(chunks)
+        assert r.download_progress.percentage == 50
+        assert r.download_progress.any_error
+        assert not r.download_progress.is_completed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raw", (True, False))
+async def test_async_interrupted_download(interrupted_download, raw):
+    url, error = interrupted_download
+    async with niquests.AsyncSession() as s:
+        async with await s.get(url, stream=True, timeout=(5, 1)) as r:
+            chunks = await r.iter_raw(4) if raw else await r.iter_content(4)
+            assert await chunks.__anext__() == b"data"
+            assert not r.download_progress.is_completed
+            with pytest.raises(error):
+                await chunks.__anext__()
+            assert r.download_progress.percentage == 50
+            assert r.download_progress.any_error
+            assert not r.download_progress.is_completed
+
+
 def test_chunked_upload_uses_only_specified_host_header():
     """Ensure we use only the specified Host header for chunked niquests."""
     close_server = threading.Event()

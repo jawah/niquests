@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
 import json
 import os
 from unittest import mock
@@ -63,6 +64,51 @@ async def test_top_level_async_json_encoder_and_tls_configuration():
 
     assert captured["json_encoder"] is encoder
     assert captured["tls_configuration"] is tls_configuration
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raw", (True, False))
+async def test_async_stream_gzip(httpbin, raw):
+    async with AsyncSession() as s:
+        async with await s.get(httpbin("gzip"), stream=True) as r:
+            assert r.headers["Content-Encoding"] == "gzip"
+            iterator = r.iter_raw if raw else r.iter_content
+            with pytest.raises(TypeError):
+                await iterator("1024")
+
+            body = b"".join([chunk async for chunk in await iterator(16)])
+            assert json.loads(gzip.decompress(body) if raw else body)["gzipped"] is True
+            assert r.download_progress.total == int(r.headers["Content-Length"])
+            assert r.download_progress.percentage == 100
+            assert r.download_progress.is_completed
+            assert not r.download_progress.any_error
+
+            with pytest.raises(niquests.exceptions.StreamConsumedError):
+                await iterator(16)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raw", (True, False))
+async def test_async_empty_download_progress(httpbin, raw):
+    async with AsyncSession() as s:
+        async with await s.get(httpbin("status/200"), stream=True) as r:
+            chunks = await r.iter_raw() if raw else await r.iter_content()
+            assert [chunk async for chunk in chunks] == []
+            assert r.download_progress.content_length == 0
+            assert r.download_progress.percentage == 100
+            assert r.download_progress.is_completed
+            assert not r.download_progress.any_error
+
+
+@pytest.mark.asyncio
+async def test_async_stream_invalid_gzip(httpbin):
+    async with AsyncSession() as s:
+        async with await s.get(httpbin("response-headers?Content-Encoding=gzip"), stream=True) as r:
+            chunks = await r.iter_content(16)
+            with pytest.raises(niquests.exceptions.ContentDecodingError):
+                await chunks.__anext__()
+            assert r.download_progress.any_error
+            assert not r.download_progress.is_completed
 
 
 @pytest.mark.usefixtures("requires_traefik_tls")
@@ -356,16 +402,18 @@ class TestAsyncWithMultiplex:
             assert json.loads(payload)
 
     async def test_with_stream_iter_raw(self):
-        async with AsyncSession(**self.session_kwargs) as s:
-            r = await s.get(f"{self.httpbin.https_url}/get", stream=True)
+        async with AsyncSession(multiplexed=True, **self.session_kwargs) as s:
+            r = await s.get(f"{self.httpbin.https_url}/gzip", stream=True)
             assert isinstance(r, AsyncResponse)
-            assert r.ok
+            assert r.lazy is True
             payload = b""
 
-            async for chunk in await r.iter_content(16):
+            async for chunk in await r.iter_raw(16):
                 payload += chunk
 
-            assert json.loads(payload.decode())
+            assert r.lazy is False
+            assert r.ok
+            assert json.loads(gzip.decompress(payload))["gzipped"] is True
 
     async def test_concurrent_task_get_with_stream(self):
         async def emit():

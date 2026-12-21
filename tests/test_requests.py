@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import collections
 import contextlib
+import gzip
 import io
 import json
 import os
@@ -1056,6 +1057,38 @@ class TestRequests:
         r = niquests.get(httpbin("gzip"))
         r.content.decode("ascii")
 
+    @pytest.mark.parametrize("raw", (True, False))
+    def test_stream_gzip(self, httpbin, raw):
+        with niquests.get(httpbin("gzip"), stream=True) as r:
+            assert r.headers["Content-Encoding"] == "gzip"
+            iterator = r.iter_raw if raw else r.iter_content
+            body = b"".join(iterator(16))
+            assert json.loads(gzip.decompress(body) if raw else body)["gzipped"] is True
+            assert r.download_progress.total == int(r.headers["Content-Length"])
+            assert r.download_progress.percentage == 100
+            assert r.download_progress.is_completed
+            assert not r.download_progress.any_error
+
+            with pytest.raises(niquests.exceptions.StreamConsumedError):
+                iterator(16)
+
+    @pytest.mark.parametrize("raw", (True, False))
+    def test_empty_download_progress(self, httpbin, raw):
+        with niquests.get(httpbin("status/200"), stream=True) as r:
+            chunks = r.iter_raw() if raw else r.iter_content()
+            assert list(chunks) == []
+            assert r.download_progress.content_length == 0
+            assert r.download_progress.percentage == 100
+            assert r.download_progress.is_completed
+            assert not r.download_progress.any_error
+
+    def test_stream_invalid_gzip(self, httpbin):
+        with niquests.get(httpbin("response-headers?Content-Encoding=gzip"), stream=True) as r:
+            with pytest.raises(ContentDecodingError):
+                next(r.iter_content(16))
+            assert r.download_progress.any_error
+            assert not r.download_progress.is_completed
+
     @pytest.mark.parametrize(
         "url, params",
         (
@@ -1751,24 +1784,24 @@ class TestRequests:
             r.raise_for_status()
         assert reason in e.value.args[0]
 
-    def test_response_chunk_size_type(self):
+    @pytest.mark.parametrize("iterator", (niquests.Response.iter_content, niquests.Response.iter_raw))
+    def test_response_chunk_size_type(self, iterator):
         """Ensure that chunk_size is passed as None or an integer, otherwise
         raise a TypeError.
         """
         r = niquests.Response()
-        r.raw = io.BytesIO(b"the content")
-        chunks = r.iter_content(1)
-        assert all(len(chunk) == 1 for chunk in chunks)
+        r.raw = io.BytesIO(b"abc")
+        assert list(iterator(r, 1)) == [b"a", b"b", b"c"]
 
         r = niquests.Response()
         r.raw = io.BytesIO(b"the content")
-        chunks = r.iter_content(None)
+        chunks = iterator(r, None)
         assert list(chunks) == [b"the content"]
 
         r = niquests.Response()
         r.raw = io.BytesIO(b"the content")
         with pytest.raises(TypeError):
-            chunks = r.iter_content("1024")
+            iterator(r, "1024")
 
     @pytest.mark.parametrize(
         "exception, args, expected",

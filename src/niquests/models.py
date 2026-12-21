@@ -218,6 +218,8 @@ class TransferProgress:
     def percentage(self) -> float | None:
         if self.content_length is None:
             return None
+        if self.content_length == 0:
+            return 100.0 if self.is_completed else 0.0
 
         return round((self.total / self.content_length) * 100.0, 3)
 
@@ -1262,6 +1264,26 @@ class Response:
             return self.request.ocsp_verified
         return None
 
+    def _raise_stream_error(self, error: ProtocolError | DecodeError | ReadTimeoutError | SSLError) -> typing.NoReturn:
+        if self.download_progress is not None:
+            self.download_progress.any_error = True
+
+        if isinstance(error, ProtocolError):
+            raise ChunkedEncodingError(error)
+        if isinstance(error, DecodeError):
+            raise ContentDecodingError(error)
+        if isinstance(error, ReadTimeoutError):
+            raise ConnectionError(error)
+        raise RequestsSSLError(error)
+
+    def _finish_stream(self) -> None:
+        if self.raw is not None and hasattr(self.raw, "trailers"):
+            self.trailers = CaseInsensitiveDict(self.raw.trailers)
+
+        if self.download_progress is not None and not self.download_progress.any_error:
+            self.download_progress.is_completed = True
+        self._content_consumed = True
+
     @typing.overload
     def iter_content(
         self, chunk_size: int | None = ..., decode_unicode: Literal[False] = ...
@@ -1313,22 +1335,8 @@ class Response:
                         if self.download_progress is not None:
                             self.download_progress.total = self.raw._fp.data_in_count  # type: ignore[union-attr]
                         yield chunk
-                except ProtocolError as e:
-                    if self.download_progress is not None:
-                        self.download_progress.any_error = True
-                    raise ChunkedEncodingError(e)
-                except DecodeError as e:
-                    if self.download_progress is not None:
-                        self.download_progress.any_error = True
-                    raise ContentDecodingError(e)
-                except ReadTimeoutError as e:
-                    if self.download_progress is not None:
-                        self.download_progress.any_error = True
-                    raise ConnectionError(e)
-                except SSLError as e:
-                    if self.download_progress is not None:
-                        self.download_progress.any_error = True
-                    raise RequestsSSLError(e)
+                except (ProtocolError, DecodeError, ReadTimeoutError, SSLError) as e:
+                    self._raise_stream_error(e)
             else:
                 # Standard file-like object.
                 while True:
@@ -1337,10 +1345,7 @@ class Response:
                         break
                     yield chunk
 
-            if self.raw is not None and hasattr(self.raw, "trailers"):
-                self.trailers = CaseInsensitiveDict(self.raw.trailers)
-
-            self._content_consumed = True
+            self._finish_stream()
 
         if self._content_consumed and isinstance(self._content, bool):
             raise StreamConsumedError()
@@ -1398,22 +1403,8 @@ class Response:
                         if self.download_progress is not None:
                             self.download_progress.total = self.raw._fp.data_in_count  # type: ignore[union-attr]
                         yield chunk
-                except ProtocolError as e:
-                    if self.download_progress is not None:
-                        self.download_progress.any_error = True
-                    raise ChunkedEncodingError(e)
-                except DecodeError as e:
-                    if self.download_progress is not None:
-                        self.download_progress.any_error = True
-                    raise ContentDecodingError(e)
-                except ReadTimeoutError as e:
-                    if self.download_progress is not None:
-                        self.download_progress.any_error = True
-                    raise ConnectionError(e)
-                except SSLError as e:
-                    if self.download_progress is not None:
-                        self.download_progress.any_error = True
-                    raise RequestsSSLError(e)
+                except (ProtocolError, DecodeError, ReadTimeoutError, SSLError) as e:
+                    self._raise_stream_error(e)
             else:
                 # Standard file-like object.
                 while True:
@@ -1422,10 +1413,7 @@ class Response:
                         break
                     yield chunk
 
-            if self.raw is not None and hasattr(self.raw, "trailers"):
-                self.trailers = CaseInsensitiveDict(self.raw.trailers)
-
-            self._content_consumed = True
+            self._finish_stream()
 
         if self._content_consumed and isinstance(self._content, bool):
             raise StreamConsumedError()
@@ -1835,24 +1823,15 @@ class AsyncResponse(Response):
 
                     if self.download_progress is not None:
                         self.download_progress.total = self.raw._fp.data_in_count  # type: ignore[union-attr]
-                except ProtocolError as e:
-                    raise ChunkedEncodingError(e)
-                except DecodeError as e:
-                    raise ContentDecodingError(e)
-                except ReadTimeoutError as e:
-                    raise ConnectionError(e)
-                except SSLError as e:
-                    raise RequestsSSLError(e)
+                except (ProtocolError, DecodeError, ReadTimeoutError, SSLError) as e:
+                    self._raise_stream_error(e)
 
                 if not chunk:
                     break
 
                 yield chunk
 
-            if self.raw is not None and hasattr(self.raw, "trailers"):
-                self.trailers = CaseInsensitiveDict(self.raw.trailers)
-
-            self._content_consumed = True
+            self._finish_stream()
 
         if self._content_consumed and isinstance(self._content, bool):
             raise StreamConsumedError()
@@ -1894,24 +1873,15 @@ class AsyncResponse(Response):
 
                     if self.download_progress is not None:
                         self.download_progress.total = self.raw._fp.data_in_count  # type: ignore[union-attr]
-                except ProtocolError as e:
-                    raise ChunkedEncodingError(e)
-                except DecodeError as e:
-                    raise ContentDecodingError(e)
-                except ReadTimeoutError as e:
-                    raise ConnectionError(e)
-                except SSLError as e:
-                    raise RequestsSSLError(e)
+                except (ProtocolError, DecodeError, ReadTimeoutError, SSLError) as e:
+                    self._raise_stream_error(e)
 
                 if not chunk:
                     break
 
                 yield chunk
 
-            if self.raw is not None and hasattr(self.raw, "trailers"):
-                self.trailers = CaseInsensitiveDict(self.raw.trailers)
-
-            self._content_consumed = True
+            self._finish_stream()
 
         if self._content_consumed and isinstance(self._content, bool):
             raise StreamConsumedError()
