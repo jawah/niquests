@@ -211,6 +211,7 @@ class TestRequests:
         assert all(item is not None for item in pulse)
         assert pulse[-1].is_completed
         assert pulse[-1].percentage == 100
+        assert repr(pulse[-1]) == "<Progress 100.0 % (30720 / 30720)>"
         assert pulse[0].content_length == 3 * 1024 * 10
         assert len(pulse) > 1
 
@@ -242,6 +243,23 @@ class TestRequests:
         request = niquests.Request("GET", "http://example.com/", params=param_ordered_dict)
         prep = session.prepare_request(request)
         assert prep.url == "http://example.com/?z=1&a=1&k=1&d=1"
+
+    def test_binary_query_with_list_headers(self, httpbin):
+        req = niquests.Request("GET", httpbin("get") + "?a=1", params=bytearray(b"b=2&b=3"), headers=[("X-Note", "hello")])
+        assert repr(req) == "<Request [GET]>"
+        assert str(req.oheaders.x_note) == "hello"
+        prepared = req.prepare()
+        assert repr(prepared) == "<PreparedRequest [GET]>"
+        assert req.oheaders == prepared.oheaders
+        with niquests.Session() as s:
+            r = s.send(prepared)
+        body = r.json()
+        assert body["args"] == {"a": "1", "b": ["2", "3"]}
+        assert body["headers"]["X-Note"] == "hello"
+
+    def test_invalid_params_type(self, httpbin):
+        with pytest.raises(ValueError, match="unexpected type"):
+            niquests.Request("GET", httpbin("get"), params=42).prepare()
 
     def test_params_bytes_are_encoded(self):
         request = niquests.Request("GET", "http://example.com", params=b"test=foo").prepare()
@@ -1194,6 +1212,7 @@ class TestRequests:
     def test_request_ok_set(self, httpbin):
         r = niquests.get(httpbin("status", "404"))
         assert not r.ok
+        assert not r
 
     def test_status_raising(self, httpbin):
         r = niquests.get(httpbin("status", "404"))
@@ -1479,8 +1498,10 @@ class TestRequests:
             )
         assert r.status_code == 200
 
-    def test_multipart_post_with_part_headers(self, httpbin):
-        files = {"file": ("note.txt", b"hello", "text/plain", {b"X-Part": b"first"})}
+    @pytest.mark.parametrize("structured", (False, True))
+    def test_multipart_post_with_part_headers(self, httpbin, structured):
+        headers = niquests.Request(headers={"X-Part": "first"}).oheaders if structured else {b"X-Part": b"first"}
+        files = {"file": ("note.txt", b"hello", "text/plain", headers)}
         r = niquests.post(httpbin("post"), data={"tag": ["foo", "bar"]}, files=files)
 
         assert r.status_code == 200
@@ -1645,6 +1666,14 @@ class TestRequests:
         assert hasattr(resp, "hook_working")
 
     @pytest.mark.parametrize("prepared", (False, True))
+    def test_register_unknown_hook(self, httpbin, prepared):
+        req = niquests.Request("GET", httpbin("get"))
+        if prepared:
+            req = req.prepare()
+        with pytest.raises(ValueError, match="Unsupported event"):
+            req.register_hook("unknown", repr)
+
+    @pytest.mark.parametrize("prepared", (False, True))
     def test_deregister_hook(self, httpbin, prepared):
         def hook(request, **kwargs):
             request.headers["X-Removed"] = "yes"
@@ -1692,7 +1721,8 @@ class TestRequests:
         )
         assert resp.cookies.get("cookie") == "value"
 
-    def test_links(self):
+    @pytest.mark.parametrize("binary", (False, True))
+    def test_links(self, binary):
         r = niquests.Response()
         r.headers = {
             "cache-control": "public, max-age=60, s-maxage=60",
@@ -1716,6 +1746,8 @@ class TestRequests:
             "x-ratelimit-limit": "60",
             "x-ratelimit-remaining": "57",
         }
+        if binary:
+            r.headers["link"] = r.headers["link"].encode()
         assert r.links["next"]["rel"] == "next"
 
     def test_cookie_parameters(self):
@@ -1884,9 +1916,15 @@ class TestRequests:
         total_seconds = (td.microseconds + (td.seconds + td.days * 24 * 3600) * 10**6) / 10**6
         assert total_seconds > 0.0
 
-    def test_empty_response_has_content_none(self):
+    def test_empty_response(self):
         r = niquests.Response()
         assert r.content is None
+        assert r.conn_info is None
+        assert r.ocsp_verified is None
+        assert not r.oheaders
+        assert not r.otrailers
+        assert r.raise_for_status() is r
+        assert repr(r) == "<Response Dummy [None]>"
 
     def test_response_is_iterable(self):
         r = niquests.Response()
@@ -1982,6 +2020,7 @@ class TestRequests:
     @pytest.mark.parametrize("stream", (False, True))
     def test_request_and_response_are_pickleable(self, httpbin, stream):
         r = niquests.get(httpbin("get"), stream=stream)
+        assert not r.otrailers
 
         # verify we can pickle the original request
         assert pickle.loads(pickle.dumps(r.request))
@@ -1992,7 +2031,18 @@ class TestRequests:
         assert r.request.url == pr.request.url
         assert r.request.headers == pr.request.headers
         assert pr.raw is None
+        assert pr.oheaders.content_type == r.oheaders.content_type
+        assert not pr.otrailers
         assert pr.json()["url"] == r.url
+
+    def test_unpickle_response_without_trailers(self):
+        # Older pickles did not include the trailers mapping.
+        state = niquests.Response().__getstate__()
+        state.pop("trailers", None)
+        r = niquests.Response.__new__(niquests.Response)
+        r.__setstate__(state)
+        assert not r.trailers
+        assert not r.otrailers
 
     @pytest.mark.asyncio
     async def test_async_response_pickling(self, httpbin):

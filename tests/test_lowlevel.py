@@ -37,14 +37,22 @@ def test_chunked_upload():
     close_server = threading.Event()
     server = Server.basic_response_server(wait_to_close_event=close_server)
     data = iter([b"a", b"b", b"c"])
+    pulse = []
+
+    def track(req):
+        progress = req.upload_progress
+        pulse.append((progress.percentage, repr(progress)))
 
     with server as (host, port):
         url = f"http://{host}:{port}/"
-        r = niquests.post(url, data=data, stream=True)
+        r = niquests.post(url, data=data, stream=True, hooks={"on_upload": [track]})
         close_server.set()  # release server block
 
     assert r.status_code == 200
     assert r.request.headers["Transfer-Encoding"] == "chunked"
+    assert all(percentage is None for percentage, _ in pulse)
+    assert "in progress" in pulse[0][1]
+    assert pulse[-1][1] == "<Progress 3 bytes sent (completed)>"
 
 
 @pytest.fixture(params=(b"payload", b"a" * 65537), ids=("short", "compressible"))
@@ -174,6 +182,57 @@ async def test_async_interrupted_content(interrupted_download):
     async with niquests.AsyncSession() as s:
         async with await s.get(url, stream=True, timeout=(5, 1)) as r:
             with pytest.raises(error):
+                await r.content
+
+
+@pytest.fixture
+def invalid_tls_body():
+    import socket
+    import ssl
+
+    import trustme
+
+    ca = trustme.CA()
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ca.issue_cert("127.0.0.1").configure_cert(context)
+    release = threading.Event()
+
+    def handler(sock):
+        sock.settimeout(5)
+        with context.wrap_socket(sock, server_side=True) as conn:
+            with conn.makefile("rb") as request:
+                request.readline()
+                parse_headers(request)
+            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\n")
+            # Corrupt the TLS record only after the client has received the headers.
+            if release.wait(5):
+                with socket.socket(fileno=conn.detach()) as raw:
+                    raw.sendall(b"invalid TLS body")
+
+    with Server(handler, host="127.0.0.1") as (host, port):
+        try:
+            yield f"https://{host}:{port}/", ca.cert_pem.bytes(), release
+        finally:
+            release.set()
+
+
+def test_invalid_tls_body(invalid_tls_body):
+    url, ca, release = invalid_tls_body
+    with niquests.get(url, verify=ca, stream=True, timeout=(3, None)) as r:
+        assert r.status_code == 200
+        release.set()
+        with pytest.raises(niquests.exceptions.SSLError):
+            r.content
+
+
+@pytest.mark.asyncio
+async def test_async_invalid_tls_body(invalid_tls_body):
+    url, ca, release = invalid_tls_body
+    async with niquests.AsyncSession() as s:
+        async with await s.get(url, verify=ca, stream=True, timeout=(3, None)) as r:
+            assert r.status_code == 200
+            release.set()
+            with pytest.raises(niquests.exceptions.SSLError):
                 await r.content
 
 

@@ -54,9 +54,11 @@ class TestMultiplexed:
     def test_lazy_access_sync_mode(self):
         with Session(multiplexed=True, **self.session_kwargs) as s:
             resp = s.get(f"{self.httpbin.https_url}/headers")
+            assert repr(resp).startswith("<ResponsePromise HTTP/")
             assert resp.lazy
 
             assert resp.status_code == 200
+            assert resp
 
     def test_gather_selected_responses(self):
         with Session(multiplexed=True, **self.session_kwargs) as s:

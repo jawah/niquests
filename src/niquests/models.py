@@ -297,6 +297,8 @@ class Request:
 
     @property
     def oheaders(self) -> Headers:
+        if isinstance(self.headers, list):
+            return parse_it(CaseInsensitiveDict(self.headers))
         return parse_it(self.headers)
 
     def __repr__(self) -> str:
@@ -1000,6 +1002,7 @@ class Response:
         "_content",
         "status_code",
         "headers",
+        "trailers",
         "url",
         "history",
         "encoding",
@@ -1185,6 +1188,8 @@ class Response:
         # pickled objects do not have .raw
         setattr(self, "_content_consumed", True)
         setattr(self, "raw", None)
+        if "trailers" not in state:
+            self.trailers = CaseInsensitiveDict()
 
         for name, value in state.items():
             setattr(self, name, value)
@@ -1484,20 +1489,16 @@ class Response:
         >>> r.oheaders.content_type[0]
         'text/html'
         """
-        if self.raw:
-            headers = parse_it(self.raw)
-            headers -= "Set-Cookie"
-            return headers
-        return parse_it(self.headers)
+        headers = parse_it(self.raw or self.headers)
+        headers -= "Set-Cookie"
+        return headers
 
     @property
     def otrailers(self) -> Headers:
         """
         Retrieve trailers as they were objects. There is no need to parse headers yourself.
         """
-        if self.raw:
-            return parse_it(self.raw.trailers)
-        return parse_it(self.trailers)
+        return parse_it(getattr(self.raw, "trailers", None) or self.trailers)
 
     @property
     def content(self) -> bytes | None:

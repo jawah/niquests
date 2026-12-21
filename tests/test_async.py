@@ -21,6 +21,43 @@ from .testserver.server import Server
 
 
 @pytest.mark.asyncio
+async def test_async_empty_response():
+    async with AsyncResponse() as r:
+        assert await r.content is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("buffered", (False, True))
+async def test_async_response_trailers(buffered):
+    server = Server.text_response_server(
+        "HTTP/1.1 200 OK\r\n"
+        "Transfer-Encoding: chunked\r\n"
+        "Trailer: X-Count\r\n\r\n"
+        "3\r\none\r\n3\r\ntwo\r\n0\r\nX-Count: 2\r\n\r\n"
+    )
+    with server as (host, port):
+        async with await niquests.aget(f"http://{host}:{port}", stream=True) as r:
+            assert not r.trailers
+            assert not r.otrailers
+            if buffered:
+                assert await r.content == b"onetwo"
+                r = pickle.loads(pickle.dumps(r))
+            else:
+                assert b"".join([chunk async for chunk in r]) == b"onetwo"
+                assert r.download_progress is None
+            assert r.trailers["X-Count"] == "2"
+            assert str(r.otrailers.x_count) == "2"
+
+
+@pytest.mark.asyncio
+async def test_async_context_with_sync_stream(httpbin):
+    with niquests.get(httpbin("get"), stream=True) as r:
+        with pytest.raises(OSError, match="synchronous response"):
+            async with r:
+                assert r.status_code == 200
+
+
+@pytest.mark.asyncio
 async def test_async_session_json_encoder():
     value = object()
     encoded_values = []
@@ -449,6 +486,19 @@ class TestAsyncWithMultiplex:
             assert resp.lazy is True
             await s.gather()
             assert resp.status_code == 200
+
+    async def test_close_pending_stream(self):
+        async with AsyncSession(multiplexed=True, **self.session_kwargs) as s:
+            resp = await s.get(f"{self.httpbin.https_url}/get", stream=True)
+            assert resp.lazy
+            await resp.close()
+            assert not resp.lazy
+            assert resp.raw.closed
+
+            resp = await s.get(f"{self.httpbin.https_url}/get")
+            await s.gather(resp)
+            async with resp:
+                assert resp.status_code == 200
 
     async def test_awaitable_redirect_with_lazy(self):
         async with AsyncSession(multiplexed=True, **self.session_kwargs) as s:
