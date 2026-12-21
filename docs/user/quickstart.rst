@@ -1168,6 +1168,12 @@ response:
         response = s.get("https://httpbingo.org/delay/1")
         print(response.status_code)  # Resolves this response first.
 
+.. note::
+
+    Implicit resolution can hide an ``AttributeError`` raised by a response hook.
+    If you use response hooks, call ``s.gather(response)`` before accessing
+    attributes such as ``response.status_code`` so the exception reaches your code.
+
 This implicit behavior is intentionally unavailable for non-awaitable
 attributes on a lazy :class:`~niquests.AsyncResponse`, because blocking there
 would stall the event loop. Resolve it explicitly with ``await s.gather(...)``.
@@ -2163,6 +2169,12 @@ For example, to access ``/var/run/docker.sock`` with path ``/version``:
 - Full URL: ``http+unix://%2Fvar%2Frun%2Fdocker.sock/version``
 
 .. tip:: Use ``urllib.parse.quote(path, safe='')`` to URL-encode socket paths programmatically.
+
+.. warning:: Use lowercase socket paths without a trailing dot. Niquests treats
+   the encoded path as a hostname, lowercases it and strips trailing dots.
+   On a case-sensitive filesystem, ``/tmp/App.sock`` can therefore connect to
+   ``/tmp/app.sock``. Likewise, ``/tmp/app.sock.`` can connect to ``/tmp/app.sock``.
+   If the normalized path does not exist, the connection fails.
 
 Concurrent connections
 ~~~~~~~~~~~~~~~~~~~~~~
