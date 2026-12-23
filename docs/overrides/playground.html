@@ -1,0 +1,11 @@
+{% extends "main.html" %}
+{% block extrahead %}
+  {{ super() }}
+  <link rel="stylesheet" href="{{ 'assets/inspector.css' | url }}">
+  <script src="{{ 'assets/inspector.js' | url }}"></script>
+{% endblock %}
+{% block content %}
+  <div class="workspace">
+    {{ super() }}
+  </div>
+{% endblock %}

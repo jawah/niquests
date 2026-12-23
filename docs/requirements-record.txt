@@ -1,0 +1,18 @@
+# Needed only to refresh native replays. Read the instructions in record.py.
+aiofile
+aiohttp
+fastapi>=0.166.0
+flask
+httpx
+msgspec
+niquests-cache>=0.2.4,<1
+niquests-mock>=0.5.1,<1
+opentelemetry-instrumentation-niquests
+opentelemetry-sdk
+pytest
+requests
+requests-cache>=1,<2
+tqdm
+trustme
+uvicorn
+vcrpy

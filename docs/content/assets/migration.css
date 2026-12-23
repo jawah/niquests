@@ -1,0 +1,116 @@
+/* One page, three entry points. With scripts disabled each link jumps to its guide. */
+.migration-tools {
+  display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:1em;
+  container-type:inline-size; margin:1.55em 0; font-size:.94em;
+}
+.client-picker,.migration-actions { display:flex; align-items:stretch; max-width:100%; }
+.client-picker { background:var(--inset); border-radius:.9em; padding:.28em; gap:.2em; }
+.md-typeset .client-picker a {
+  display:flex; flex:1 0 auto; white-space:nowrap; align-items:center; justify-content:center; gap:.52em; padding:.7em 1.15em;
+  text-decoration:none; color:var(--muted); font-weight:650; border-radius:.65em; line-height:1.35;
+}
+.md-typeset .client-picker a[aria-selected=true] {
+  background:var(--panel); color:var(--accent); box-shadow:0 1px 5px #00364125,0 0 0 1px var(--line);
+}
+.md-typeset .client-picker a:hover { color:var(--accent); }
+.client-picker a span { width:1.6em; height:1.6em; display:flex; align-items:center; justify-content:center; overflow:hidden; }
+.client-picker a img { flex:none; width:100%; max-height:none; height:auto; }
+.client-picker #pick-requests span { width:1.75em; }
+.client-picker #pick-requests img { align-self:flex-start; }
+.client-picker #pick-httpx span { width:2.1em; }
+[data-md-color-scheme=slate] .client-picker #pick-requests img { filter:invert(1); }
+[data-md-color-scheme=slate] .client-picker #pick-aiohttp img { filter:brightness(1.7); }
+.migration-actions { border-radius:.72em; background:var(--button); color:var(--button-ink); }
+.migration-actions button {
+  display:flex; gap:.62em; align-items:center; justify-content:center; cursor:pointer;
+  font:650 .96em/1.35 Jakarta,sans-serif; padding:.92em 1.05em; color:inherit;
+}
+.migration-actions button:hover { background:color-mix(in srgb,var(--button-ink) 9%,transparent); }
+.migration-actions button:first-child { flex:1; border-radius:.72em 0 0 .72em; }
+.migration-actions button:last-child {
+  border-inline-start:1px solid color-mix(in srgb,var(--button-ink) 28%,transparent);
+  padding-inline:.82em; border-radius:0 .72em .72em 0;
+}
+.migration-actions svg { width:1.16em; height:1.16em; flex:none; }
+.migration-actions button[aria-expanded=true] svg { transform:rotate(180deg); }
+#migration-prompt {
+  flex:1 1 100%; padding:1.15em 1.35em; border-radius:.8em; background:var(--inset);
+  white-space:pre-wrap; overflow-wrap:anywhere; font-size:.95em; color:var(--ink);
+}
+.md-typeset section.migration-path[role=tabpanel] { scroll-margin-top:calc(var(--docs-header) + 32rem); }
+.migration-path[hidden],.md-nav__list[data-md-component=toc] li[hidden] { display:none; }
+.md-typeset .migration-path>h2:first-child { margin-top:1.2em; }
+/* Use the article width, since either sidebar can take up part of the window. */
+.migration-path { container:migration / inline-size; }
+.md-typeset .migration-path .tabbed-set { margin:1.3em 0; --comparison-size:clamp(13px,.86vw,19px); }
+.migration-path .tabbed-block { min-width:0; }
+.md-typeset .migration-path .tabbed-block .code-stack { margin:0; }
+.migration-path .tabbed-block:last-child .snippet-actions strong { color:var(--accent); }
+.md-typeset .migration-path .highlight pre>code {
+  padding:1.25em; font-size:clamp(12px,2.96cqi,.86em); white-space:pre-wrap; overflow-wrap:anywhere;
+}
+@container migration (min-width:44em) {
+  .md-typeset .migration-path .tabbed-set>:is(input,.tabbed-labels,.tabbed-control) { display:none; }
+  .md-typeset .migration-path .tabbed-content {
+    display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:1.35em; position:relative;
+  }
+  .md-typeset .migration-path .tabbed-content>.tabbed-block { display:block; }
+  .md-typeset .migration-path .code-stack :is(.snippet-actions,.lab-top) { font-size:var(--comparison-size); }
+  .migration-path .tabbed-content:not(:has(.playback:not([hidden]),.lab)) .single-example { height:100%; }
+  .migration-path .tabbed-block:last-child .code-stack { border-color:color-mix(in srgb,var(--accent) 32%,var(--line)); }
+  .migration-path .tabbed-block:last-child .snippet-actions { background:color-mix(in srgb,var(--accent) 6%,var(--panel)); }
+  .migration-path .tabbed-content::before {
+    content:"→" / ""; position:absolute; top:calc(var(--comparison-size)*2.075); left:50%; transform:translate(-50%,-50%);
+    width:1.7em; aspect-ratio:1; display:grid; place-items:center; background:var(--panel); color:var(--accent);
+    border-radius:50%; border:1px solid var(--line); z-index:1; pointer-events:none;
+  }
+}
+@container migration (width < 44em) {
+  .md-typeset .migration-path .tabbed-set { position:relative; }
+  .md-typeset .migration-path .tabbed-labels {
+    position:absolute; left:.55em; top:.8em; z-index:1; width:fit-content; height:2.55em;
+    font-size:13px; padding:.22em; margin:0; border-radius:.7em; background:color-mix(in srgb,var(--ink) 6%,var(--inset));
+    box-shadow:none; overflow:visible;
+  }
+  .md-typeset .migration-path .tabbed-labels::before,.migration-path .tabbed-control,
+  .migration-path .code-stack :is(.lab-top,.snippet-actions) strong { display:none; }
+  .md-typeset .migration-path .code-stack :is(.snippet-actions,.lab-top) { font-size:13px; }
+  .md-typeset .migration-path .tabbed-labels label { padding:0; font-size:1em; }
+  .md-typeset .migration-path .tabbed-labels a { padding:0 .7em; height:100%; display:flex; align-items:center; }
+  .migration-path input:first-child:checked ~ .tabbed-labels label:first-child,
+  .migration-path input:nth-child(2):checked ~ .tabbed-labels label:nth-child(2) {
+    color:var(--accent); background:var(--panel); box-shadow:0 1px 5px #00364125; border-radius:.6em;
+  }
+  .md-typeset .migration-path .highlight pre>code { font-size:.8em; padding:1.05em; }
+}
+@container migration (max-width:320px) {
+  .md-typeset .migration-path .tabbed-labels label { font-size:12px; }
+  .md-typeset .migration-path .tabbed-labels a { padding-inline:.36em; }
+}
+@container migration (max-width:360px) {
+  /* The editor adds Open in playground and Reset to the example toolbar. */
+  .md-typeset .migration-path .tabbed-set:has(.lab) .tabbed-labels {
+    position:static; margin:0 0 .55em;
+  }
+  .migration-path .tabbed-set:has(.lab) .code-stack :is(.lab-top,.snippet-actions) strong { display:flex; }
+}
+@media (max-width:51em) {
+  .md-typeset .migration-path .md-typeset__table { padding:0; }
+  .md-typeset .migration-path table.responsive-table td[data-label] {
+    grid-template-columns:1fr; gap:.3em; font-weight:500;
+  }
+  .migration-path table.responsive-table td[data-label]::before { font-size:.92em; }
+  .migration-path table.responsive-table td:nth-child(2)::before { color:var(--accent); }
+}
+@container (max-width:49em) {
+  .client-picker,.migration-actions { width:100%; }
+  .md-typeset .client-picker a { padding-inline:.5em; }
+}
+@container (max-width:26em) {
+  .md-typeset .client-picker a { flex:1 1 0; padding-inline:.25em; font-size:.92em; flex-direction:column; gap:.35em; }
+  .migration-actions button:first-child { padding-inline:.45em; font-size:.92em; }
+}
+@media print {
+  .migration-tools { display:none; }
+  .migration-path[hidden] { display:block; }
+}

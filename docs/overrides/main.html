@@ -1,0 +1,198 @@
+{% extends "base.html" %}
+
+{% block htmltitle %}<title>{{ page.meta.search_title | e if page and page.meta and page.meta.search_title else 'Page not found · Niquests' }}</title>{% endblock %}
+
+{% block extrahead %}
+  {# Keep the previous document visible until the incoming navigation is set up. #}
+  <link rel="expect" href="#nq-ready" blocking="render">
+  <meta name="niquests-base" content="{{ '.' | url }}">
+  <meta name="niquests-version" content="{{ page.meta.release if page and page.meta else '' }}">
+  <link rel="icon" type="image/svg+xml" sizes="any" href="{{ config.theme.logo | url }}">
+  <link rel="apple-touch-icon" href="{{ 'assets/icon-192.png' | url }}">
+  {% if page and page.meta and page.meta.search_title %}
+    <meta property="og:title" content="{{ page.meta.search_title | e }}">
+    <meta property="og:description" content="{{ page.meta.description | e }}">
+    <meta property="og:url" content="{{ page.canonical_url }}">
+    <meta property="og:type" content="{{ page.meta.og_type }}">
+    <meta property="og:site_name" content="Niquests">
+    <meta property="og:image" content="{{ config.site_url }}assets/share.png">
+    <meta property="og:image:type" content="image/png">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:image:alt" content="Niquests · HTTP for Python · Sync, Async, HTTP/2 and HTTP/3">
+    <meta name="twitter:card" content="summary_large_image">
+    <script type="application/ld+json">{{ page.meta.schema | safe }}</script>
+    {% if page.meta.moved %}
+      <script id="moved-headings" type="application/json">{{ page.meta.moved | safe }}</script>
+    {% endif %}
+    {% if page.meta.recordings %}
+      <script type="application/json" id="recordings">{{ page.meta.recordings | safe }}</script>
+    {% endif %}
+    <link rel="manifest" href="{{ 'manifest.webmanifest' | url }}">
+    {% if page.meta.preview %}<meta name="robots" content="noindex">{% endif %}
+  {% else %}
+    <meta name="robots" content="noindex">
+  {% endif %}
+  <link rel="preload" href="{{ 'assets/fonts/plus-jakarta-sans.woff2' | url }}" as="font" type="font/woff2" crossorigin>
+  {% if page and page.url == '' %}
+    <link rel="stylesheet" href="{{ config.extra.styles.home | url }}">
+  {% elif page and page.url == 'community/updates/' %}
+    <link rel="stylesheet" href="{{ config.extra.styles.releases | url }}">
+  {% endif %}
+  {% if page and page.url == 'dev/migrate/' %}
+    <link rel="stylesheet" href="{{ 'assets/migration.css' | url }}">
+  {% endif %}
+  {% if page and 'class="guide-diagram"' in page.content %}
+    <link rel="stylesheet" href="{{ 'assets/diagrams.css' | url }}">
+    <script defer src="{{ 'assets/diagrams.js' | url }}"></script>
+  {% endif %}
+  {% if page and page.meta and page.meta.markdown %}
+    <link rel="alternate" type="text/markdown" href="{{ page.meta.markdown | url }}">
+    <link rel="describedby" href="{{ 'llms.txt' | url }}">
+    {% if page.meta.markdown[:13] == 'markdown/api/' %}
+      <link rel="stylesheet" href="{{ 'assets/reference.css' | url }}">
+    {% endif %}
+  {% endif %}
+{% endblock %}
+
+{% block scripts %}
+  {{ super() }}
+  {% if page and page.meta and page.meta.markdown and page.meta.markdown[:13] == 'markdown/api/' %}
+    <script src="{{ 'assets/reference.js' | url }}"></script>
+  {% endif %}
+  {% if page and page.url == 'dev/migrate/' %}
+    <script src="{{ 'assets/migration.js' | url }}"></script>
+  {% endif %}
+  <span id="nq-ready" hidden></span>
+{% endblock %}
+
+{% block analytics %}
+  {# Keep design previews and pull request builds out of production analytics. #}
+  {% if page and page.meta and page.meta.search_title and not page.meta.preview and config.extra.analytics and config.extra.analytics.provider == "google" %}
+    {% include "partials/integrations/analytics/google.html" %}
+    <script>
+      if (location.hostname === "niquests.readthedocs.io" && !navigator.globalPrivacyControl) {
+        __md_analytics()
+      }
+    </script>
+  {% endif %}
+{% endblock %}
+
+{% block content %}
+  {% if page and page.meta and page.meta.markdown %}
+    {% include "partials/page-tools.html" %}
+  {% endif %}
+  {{ super() }}
+  {% if page and 'class="guide-diagram"' in page.content %}
+    <template id="diagram-icons">
+      {% for icon in ['server','globe','cable','shield-check','network','lock-keyhole','refresh-cw','layers'] %}
+        <span aria-hidden="true" data-symbol="{{ icon }}">{% include ".icons/lucide/" ~ icon ~ ".svg" %}</span>
+      {% endfor %}
+    </template>
+  {% endif %}
+  {% if page and page.url == 'discover/' %}
+    {% set icons = ['layers','workflow','sliders-horizontal','network','download','file-code','clock','shield-check','fingerprint','badge-check','zap','globe','route','radio','cable','flask-conical','panels-top-left','blocks','braces'] %}
+  {% elif page and page.url == 'dev/contributing/' %}
+    {% set icons = ['git-pull-request','flask-conical','file-code','circle-alert'] %}
+  {% elif page and page.url == 'user/install/' %}
+    {% set icons = ['package','languages','network','arrow-right-left','layers','zap','shield-check'] %}
+  {% elif page and page.url == 'cookbook/' %}
+    {% set icons = ['layers','lock-keyhole','clock','download','file-up','refresh-cw','workflow','file-down','activity','radio','cable','flask-conical','database','shield-check','globe'] %}
+    <template id="recipe-tools">
+      <search class="catalog-filter" aria-label="Filter examples">
+        <label>{% include ".icons/lucide/search.svg" %}<input type="search" aria-label="Search examples" placeholder="Search examples, e.g. pagination or TLS" autocomplete="off"></label>
+        <select aria-label="Difficulty">
+          <option value="">All levels</option>
+          <option>Beginner</option>
+          <option>Intermediate</option>
+          <option>Advanced</option>
+        </select>
+        <select aria-label="Example format">
+          <option value="">All formats</option>
+          <option>Run live</option>
+          <option>Replay</option>
+        </select>
+        <button type="button" disabled>Reset</button>
+      </search>
+      <p class="catalog-count" role="status"></p>
+    </template>
+  {% elif page and page.url == 'community/extensions/' %}
+    {% set icons = ['database','flask-conical','activity'] %}
+    <template id="extension-tools">
+      <search class="catalog-filter" aria-label="Filter extensions">
+        <label>{% include ".icons/lucide/search.svg" %}<input type="search" aria-label="Search extensions" placeholder="Search by package or task" autocomplete="off"></label>
+        <select aria-label="Filter by compatibility">
+          <option value="">All integrations</option>
+          <option>Built for Niquests</option>
+          <option>Direct</option>
+          <option>Small change</option>
+          <option>Patch required</option>
+          <option>Unsupported</option>
+        </select>
+        <button type="button" disabled>Reset</button>
+      </search>
+      <p class="catalog-count" role="status"></p>
+    </template>
+  {% endif %}
+  {% if icons %}
+    <template id="article-icons">
+      {% for icon in icons %}
+        <span class="guide-icon" aria-hidden="true" data-guide="{{ icon }}">{% include ".icons/lucide/" ~ icon ~ ".svg" %}</span>
+      {% endfor %}
+    </template>
+  {% endif %}
+  {% if page and page.url == 'dev/migrate/' %}
+    <template id="migration-agent">
+      <div class="migration-actions">
+        <button data-migrate-copy>{% include ".icons/lucide/copy.svg" %}Copy instructions for agent</button>
+        <button data-migrate-preview aria-label="Preview agent instructions" title="Preview agent instructions"
+                aria-expanded="false" aria-controls="migration-prompt">{% include ".icons/lucide/chevron-down.svg" %}</button>
+      </div>
+      <div id="migration-prompt" hidden></div>
+    </template>
+  {% endif %}
+  {% if page and page.url == 'agents/' %}
+    <template id="skill-tools">
+      {% include ".icons/lucide/download.svg" %}
+      <button type="button" class="prompt-copy">{% include ".icons/lucide/copy.svg" %}Copy prompt</button>
+      <div class="agent-options" role="group" aria-label="Coding agent">
+        {% for icon in ["fontawesome/brands/openai", "simple/claude", "simple/opencode"] %}
+          <button type="button"><span aria-hidden="true">{% include ".icons/" ~ icon ~ ".svg" %}</span></button>
+        {% endfor %}
+      </div>
+      {% for icon in ["simple/apple", "simple/linux", "material/microsoft-windows"] %}
+        <span class="system-icon" aria-hidden="true">{% include ".icons/" ~ icon ~ ".svg" %}</span>
+      {% endfor %}
+      <span class="skill-target">{% include ".icons/lucide/folder.svg" %}<code aria-live="polite"></code></span>
+    </template>
+  {% endif %}
+  {% if page and page.meta.markdown == "markdown/api/index.md" %}
+    <template id="symbol-tools">
+      <search class="symbol-search">
+        <label>{% include ".icons/lucide/search.svg" %}<input type="search" aria-label="Find an API symbol" placeholder="Find a class, method or attribute…" autocomplete="off"></label>
+        <select aria-label="Symbol type"><option value="">All types</option></select>
+      </search>
+      <p role="status" class="symbol-count"></p>
+      <div class="symbol-results" hidden></div>
+    </template>
+  {% endif %}
+  {% if page and "language-sh " in page.content %}
+    <template id="command-tools">
+      {% if page.url == 'dev/contributing/' %}
+        {% for icon in ["lucide/square-terminal", "material/microsoft-windows"] %}
+          <span class="system-icon" aria-hidden="true">{% include ".icons/" ~ icon ~ ".svg" %}</span>
+        {% endfor %}
+      {% endif %}
+      {% for icon in ["python", "uv", "pdm", "poetry"] %}
+        {% include "partials/manager-icon.html" %}
+      {% endfor %}
+      <div class="terminal-bar">
+        <span class="window-dots" aria-hidden="true"></span>
+        <span>Terminal</span>
+      </div>
+      <button type="button" class="command-copy" aria-label="Copy command" title="Copy command">
+        {% include ".icons/lucide/copy.svg" %}
+      </button>
+    </template>
+  {% endif %}
+{% endblock %}

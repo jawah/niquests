@@ -1,0 +1,137 @@
+{% extends "main.html" %}
+{% block extrahead %}
+  {{ super() }}
+  <link rel="stylesheet" href="{{ 'assets/tools.css' | url }}">
+  <link rel="stylesheet" href="{{ 'assets/interactive.css' | url }}">
+  <script defer src="{{ ('assets/' ~ page.meta.tool ~ '.js') | url }}"></script>
+{% endblock %}
+{% block content %}
+  {{ super() }}
+  <template id="interactive-template">
+    {% if page.meta.tool == 'curl' %}
+      <div class="experiment">
+        <div class="tool-controls">
+          <div class="tool-row"><strong>cURL</strong><button data-clear>Clear</button></div>
+          <textarea aria-label="cURL command" spellcheck="false" autocomplete="off" autocapitalize="off" maxlength="32768">curl -X POST https://httpbingo.org/post \
+  -H 'Content-Type: application/json' \
+  -d '{"city":"Paris"}'</textarea>
+          <div class="tool-row">
+            <div class="choices" role="group" aria-label="Python client">
+              <button aria-pressed="true">Sync</button><button aria-pressed="false">Async</button>
+            </div>
+            <label><input type="checkbox" name="session">Session</label>
+            <label><input type="checkbox" name="stream">Stream</label>
+          </div>
+          <label class="redact"><input type="checkbox" name="redact" checked>Redact sensitive values</label>
+          <p role="status"></p>
+        </div>
+        <section class="generated">
+          <div class="tool-row"><strong>{% include ".icons/lucide/terminal.svg" %}request.py</strong>
+            <button title="Download Python" aria-label="Download Python" data-save>{% include ".icons/lucide/download.svg" %}</button>
+            <button title="Copy code" aria-label="Copy code" data-copy-code>{% include ".icons/lucide/copy.svg" %}</button>
+          </div>
+          <pre tabindex="0"><code></code></pre>
+        </section>
+      </div>
+    {% elif page.meta.tool == 'tests' %}
+      <div class="test-builder">
+        <div class="choices" role="group" aria-label="Test scope">
+          <button>By feature</button><button>Full suite</button><button>Special runs</button>
+        </div>
+        <div class="test-fields">
+          <label>Feature
+            <select name="feature">
+              {% for key, title in page.meta.test_areas %}
+                {% if key not in ['emscripten','wasi_async_components'] %}
+                  <option value="{{ key }}">{{ title }}</option>
+                {% endif %}
+              {% endfor %}
+            </select>
+          </label>
+          <label>Python
+            <select name="python">
+              {% for minor in range(7,16) %}
+                <option value="3.{{ minor }}"{% if minor == 12 %} selected{% endif %}>CPython 3.{{ minor }}</option>
+              {% endfor %}
+              <option value="pypy3.11">PyPy 3.11</option>
+            </select>
+          </label>
+          <label>Local services
+            <select name="services">
+              <option value="auto">Managed by Nox</option>
+              <option value="shell">Skip Docker · macOS / Linux</option>
+              <option value="windows">Skip Docker · PowerShell</option>
+            </select>
+          </label>
+          <label hidden>Environment
+            <select name="special">
+              <option value="revocation">OCSP and CRL with fixture checks</option>
+              <option value="test_cohabitation">urllib3 cohabitation</option>
+              <option value="test_transport">Minimum transport and uTLS</option>
+              <option value="emscripten(node)">Pyodide · Node.js</option>
+              <option value="emscripten(chrome)">Pyodide · Chrome</option>
+              <option value="emscripten(firefox)">Pyodide · Firefox</option>
+              <option value="wasi">WASI components</option>
+              <option value="docs">Documentation</option>
+              <option value="lint">Lint and formatting</option>
+            </select>
+          </label>
+        </div>
+        <p role="status"></p>
+      </div>
+    {% elif page.meta.tool == 'exceptions' %}
+      <textarea aria-label="Exception or traceback" placeholder="ReadTimeout or a sanitized traceback…" rows="2" maxlength="32768" spellcheck="false" autocomplete="off"></textarea>
+      <div class="tool-row"><span role="status"></span><button data-reset>Show all</button></div>
+      <div class="error-links"></div>
+      <div class="result"></div>
+    {% elif page.meta.tool == 'architecture' %}
+      <template id="source-filter">
+        <search class="catalog-filter" aria-label="Find source and test files">
+          <label>{% include ".icons/lucide/search.svg" %}<input type="search" aria-label="Filter by feature or file" placeholder="Filter by feature or file, e.g. WebSockets" autocomplete="off"></label>
+          <button type="button" disabled>Reset</button>
+        </search>
+        <p class="catalog-count" role="status"></p>
+        <div class="map-labels" aria-hidden="true">
+          <span>Test command</span><span>{% include ".icons/lucide/file-code.svg" %}Source</span><span>{% include ".icons/lucide/flask-conical.svg" %}Tests</span>
+        </div>
+      </template>
+      <template id="scheduler-template">
+        <div class="schedule-settings">
+          <label>HTTP
+            <select name="limit">
+              <option value="8">2 or 3 · 8 streams</option>
+              <option value="1">1.1 · 1 request</option>
+            </select>
+          </label>
+          <label>Connections
+            <select name="connections">
+              {% for count in range(1,5) %}<option{% if count == 3 %} selected{% endif %}>{{ count }}</option>{% endfor %}
+            </select>
+          </label>
+          <label><input type="checkbox" name="slow"> Slow down connection 1</label>
+        </div>
+        <div class="schedule-counts">
+          {% for label in ["Waiting", "In flight", "Complete"] %}
+            <div><strong>0</strong>{{ label }}</div>
+          {% endfor %}
+        </div>
+        <div class="lanes"></div>
+        <p class="schedule-note"></p>
+        <div class="schedule-buttons">
+          <button data-play>{% include ".icons/lucide/play.svg" %}<span>Play</span></button>
+          <button data-step>Step {% include ".icons/lucide/step-forward.svg" %}</button>
+          <button data-reset>{% include ".icons/lucide/rotate-ccw.svg" %}Reset</button>
+        </div>
+      </template>
+      <div class="choices" role="group" aria-label="Runtime">
+        <button>Python</button><button>Pyodide</button><button>WSGI / ASGI</button><button>WASI HTTP</button>
+      </div>
+      <div class="architecture">
+        {% for icon in ['layers','file-code','workflow','network','inbox'] %}
+          <button>{% include ".icons/lucide/" ~ icon ~ ".svg" %}<span></span></button>
+        {% endfor %}
+      </div>
+      <div class="step-info" aria-live="polite"><strong></strong><p></p><a></a></div>
+    {% endif %}
+  </template>
+{% endblock %}

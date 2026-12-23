@@ -1,0 +1,252 @@
+{% extends "main.html" %}
+{% block scripts %}
+  {{ super() }}
+  <script src="{{ 'assets/features.js' | url }}"></script>
+{% endblock %}
+{% block container %}
+<div class="landing" data-md-component="content" id="__skip">
+  <section class="intro">
+    <div class="intro-text">
+      <a class="version" href="{{ 'community/updates/' | url }}"><span>v{{ page.meta.release }}</span> Release notes {% include ".icons/lucide/arrow-up-right.svg" %}</a>
+      <h1 id="niquests-http-for-humans">Niquests</h1>
+      <p>The Requests API you love.<br> A Python HTTP client built for the next decade.</p>
+      <div class="actions">
+        <a class="primary" href="{{ 'user/quickstart/' | url }}">Get started {% include ".icons/lucide/arrow-right.svg" %}</a>
+        {% include "partials/install.html" %}
+      </div>
+    </div>
+    {% include "partials/features.html" %}
+  </section>
+  <div class="project-facts">
+    <a href="https://pypistats.org/packages/niquests"
+       aria-label="{{ page.meta.downloads.label }} monthly PyPI downloads" aria-describedby="downloads-tip">
+      {% include ".icons/lucide/download.svg" %}
+      <strong>{{ page.meta.downloads.label }}</strong> <span>Monthly PyPI downloads</span>
+      <span role="tooltip" id="downloads-tip">
+        Niquests had <b>{{ page.meta.downloads.count }} downloads</b> on PyPI in the past month.
+        <small>PyPI Stats · {{ page.meta.downloads.date }}</small>
+      </span>
+    </a>
+    <a href="https://github.com/search?type=issues&amp;q=repo:jawah/niquests+repo:jawah/urllib3.future+repo:jawah/qh3+repo:jawah/wassima+is:issue+is:closed+reason:completed+closed:%3C%3D2026-12-22"
+       aria-label="2.4 days median issue resolution" aria-describedby="resolution-tip">
+      {% include ".icons/lucide/zap.svg" %}
+      <strong>2.4 days</strong> <span>Median issue resolution</span>
+      <span role="tooltip" id="resolution-tip">
+        Across <b>209 completed issues</b> in Niquests, urllib3-future, qh3 and wassima,
+        the median time from opening to final closure was <b>2.41 days</b>.
+        <small>GitHub · 22 Dec 2026</small>
+      </span>
+    </a>
+    <a href="https://pypi.org/project/niquests/3.0.0b0/"
+       aria-label="21 Sep 2023 first 3.x release" aria-describedby="first-release-tip">
+      {% include ".icons/lucide/calendar-days.svg" %}
+      <strong><time datetime="2023-09-21">21 Sep 2023</time></strong> <span>First 3.x release</span>
+      <span role="tooltip" id="first-release-tip">
+        The 3.x series began with <b>Niquests 3.0.0b0</b>, a public beta. The stable 3.0.0 release followed on 24 Sep 2023.
+        <small>PyPI · 21 Sep 2023</small>
+      </span>
+    </a>
+  </div>
+  <section class="demo" aria-label="Interactive Python example">
+    <div data-playground="home"></div>
+    <a class="requests-link" href="#migrate">Already using Requests? <span>See the import change {% include ".icons/lucide/arrow-down.svg" %}</span></a>
+    <noscript>To run Python here, enable JavaScript. You can also <a href="{{ 'user/quickstart/' | url }}">run the examples locally</a>.</noscript>
+  </section>
+  {% set features = [
+    ('multiplexing','layers','Multiplexing','Two requests.','One connection.',
+     'The first endpoint takes a second to reply. On HTTP/2 or HTTP/3, send both requests on one connection and read the faster response first.',
+     'Try the example','cookbook/multiplex/'),
+    ('backends','shield-check','TLS backends','One Python app.','Two TLS backends.',
+     'Choose Rustls for one session and BoringSSL for another. Both can run at the same time without changing your app’s defaults.',
+     'Configure TLS','tools/session/?section=tls'),
+    ('dns','globe','DNS over HTTPS','Who can read','your DNS query?',
+     'DNS over HTTPS encrypts the lookup between you and your DNS resolver. The resolver still sees the hostname and returns the server’s IP address.',
+     'Follow a request','tools/lifecycle/'),
+    ('websockets','radio','WebSockets','Send a message.','Get an echo.',
+     'Send a message from your browser. The server replies on the same connection. Watch the Python code change as you type.',
+     'Try the example','cookbook/websocket/')
+  ] %}
+  <section class="explore" id="topics" aria-label="Session examples">
+    <div class="explore-lead">
+      <h2>One session, more possibilities.</h2>
+      <a class="more" href="{{ 'tools/session/' | url }}">Build a session {% include ".icons/lucide/sliders-horizontal.svg" %}</a>
+    </div>
+    <div class="section-title">
+      <div class="topic-tabs" role="tablist" aria-label="Choose a session example">
+        {% for path, icon, name, first, last, caption, action, target in features %}
+          <a id="tab-{{ path }}" href="#example-{{ path }}" role="tab" class="{{ path }}"
+             aria-controls="example-{{ path }}" aria-selected="{{ 'true' if loop.first else 'false' }}">
+            {% include ".icons/lucide/" ~ icon ~ ".svg" %}{{ name }}
+          </a>
+        {% endfor %}
+      </div>
+      <a class="more" href="{{ 'discover/' | url }}">All features {% include ".icons/lucide/arrow-right.svg" %}</a>
+    </div>
+    <div class="topics">
+      {% for path, icon, name, first, last, caption, action, target in features %}
+        <div class="topic {{ path }}" role="tabpanel" aria-labelledby="tab-{{ path }}" id="example-{{ path }}">
+          <div class="intro-note">
+            <h2>{{ first }} <span>{{ last }}</span></h2>
+            <p>{{ caption }}</p>
+            {% include "partials/connection.html" %}
+            <div class="destinations">
+              <a href="{{ ('guide/' ~ path ~ '/') | url }}">Read the guide {% include ".icons/lucide/arrow-right.svg" %}</a>
+              <a href="{{ target | url }}">{{ action }} {% include ".icons/lucide/arrow-up-right.svg" %}</a>
+            </div>
+          </div>
+          {% set samples = ['backends', 'engines'] if path == 'backends' else [path] %}
+          {% for sample in samples %}
+            {% set code = page.meta.samples[sample] %}
+            <div class="sample" {% if path == "websockets" %}data-live="websockets"{% else %}data-recording="{{ sample }}"{% endif %}{% if not loop.first %} hidden{% endif %}>
+              <div class="sample-head">
+                <strong>{% include ".icons/lucide/file-code.svg" %}{{ sample }}.py</strong>
+                <button aria-label="Copy {{ name }} example" data-copy="{{ code | e }}">{% include ".icons/lucide/copy.svg" %}</button>
+              </div>
+              <pre>{{ code | e }}</pre>
+            </div>
+          {% endfor %}
+        </div>
+      {% endfor %}
+    </div>
+  </section>
+
+  <section class="speed" aria-labelledby="performance">
+    <div>
+      <h2 id="performance">1,000 requests.<br>One shared session.</h2>
+      <p>Niquests handles bursts of concurrent requests exceptionally well at real-world network latencies. Its state-of-the-art internal scheduler finds room for new streams while earlier responses are still in flight.</p>
+      <div class="speed-links">
+        <a class="more" href="{{ 'tools/architecture/#scheduler' | url }}">Watch the scheduler {% include ".icons/lucide/arrow-right.svg" %}</a>
+        <a class="more" href="{{ 'guide/async/' | url }}">Async guide {% include ".icons/lucide/arrow-up-right.svg" %}</a>
+      </div>
+    </div>
+    <figure class="speed-chart">
+      <figcaption>
+        <span class="speed-target"><span>GET</span> https://httpbingo.org/get</span>
+        <span class="speed-simulation" aria-hidden="true">Simulated progress</span>
+        <button type="button" class="speed-replay" hidden aria-label="Replay simulated request progress" title="Replay using average completion times">
+          {% include ".icons/lucide/rotate-ccw.svg" %}<span>Replay</span>
+        </button>
+      </figcaption>
+      <ul aria-label="Throughput in requests per second">
+        {% for client, protocol, rate, width, duration in page.meta.throughput %}
+          <li class="speed-line" data-duration="{{ duration }}">
+            <strong>{{ client }}</strong>
+            <small>{{ protocol }}</small>
+            <span class="speed-percent" aria-hidden="true"></span>
+            <span class="speed-track" aria-hidden="true" style="--width:{{ width }}%"></span>
+            <b>{{ rate }} req/s</b>
+          </li>
+        {% endfor %}
+      </ul>
+      <footer>
+        <a href="https://github.com/jawah/niquests/blob/40e62b2732dae6b0536f104f85c8da8e628c2b04/README.md?plain=1#L73-L83">September 2026 results</a>
+        <a href="https://gist.github.com/Ousret/9e99b07e66eec48ccea5811775ec116d">Benchmark script {% include ".icons/lucide/arrow-up-right.svg" %}</a>
+      </footer>
+    </figure>
+  </section>
+
+  <section class="ecosystem" aria-labelledby="extensions">
+    <div class="section-title">
+      <h2 id="extensions">Extend Niquests</h2>
+      <a class="more" href="{{ 'community/extensions/' | url }}">All extensions {% include ".icons/lucide/arrow-right.svg" %}</a>
+    </div>
+    <nav class="built-in" aria-label="Built-in capabilities">
+      <strong>Built in</strong>
+      {% for icon, title, path in [
+        ('radio','WebSockets','websockets/'), ('activity','Server-sent events','sse/'),
+        ('server','WSGI','testing/#wsgi-applications-sync'), ('workflow','ASGI','testing/#asgi-applications-async')
+      ] %}
+        <a href="{{ ('guide/' ~ path) | url }}">{% include ".icons/lucide/" ~ icon ~ ".svg" %}{{ title }}</a>
+      {% endfor %}
+    </nav>
+    <div class="extension-grid">
+      {% for path, name, summary in [
+        ('cache','Cache responses','Keep responses in memory or reuse them across runs with SQLite.'),
+        ('testing','Test HTTP calls','Reproduce a 404 or a timeout in pytest without running a server.'),
+        ('tracing','Trace requests','Add OpenTelemetry spans and metrics to sync and async sessions.')
+      ] %}
+        <a class="{{ path }}" href="{{ ('extensions/' ~ path ~ '/') | url }}">
+          <div class="preview" aria-hidden="true">
+            {% if path == 'cache' %}
+              <div class="cache-log">
+                {% for state in ['MISS','HIT'] %}
+                  <div>{% include ".icons/lucide/database.svg" %}GET /uuid <b>{{ state }}</b></div>
+                {% endfor %}
+              </div>
+            {% elif path == 'testing' %}
+              <div class="test-log">
+                <div>{% include ".icons/lucide/square-terminal.svg" %}pytest</div>
+                <div>{% include ".icons/lucide/check.svg" %}test_missing_item</div>
+                <div>{% include ".icons/lucide/check.svg" %}test_timeout</div>
+              </div>
+            {% else %}
+              <div class="spans">
+                <div>GET /items</div>
+                <div>GET /items/1</div>
+                <div>GET /items/2</div>
+              </div>
+            {% endif %}
+          </div>
+          <div class="extension-text">
+            <h3>{{ name }} {% include ".icons/lucide/arrow-up-right.svg" %}</h3>
+            <p>{{ summary }}</p>
+          </div>
+        </a>
+      {% endfor %}
+    </div>
+  </section>
+
+  <aside class="home-row skill" aria-labelledby="skill-title">
+    <span aria-hidden="true">{% include ".icons/lucide/bot.svg" %}</span>
+    <div>
+      <h2 id="skill-title">Niquests for coding agents</h2>
+      <p>Give Codex, Claude Code or OpenCode the knowledge to use Niquests appropriately.</p>
+    </div>
+    <div class="destinations">
+      <a href="{{ 'agents/' | url }}">Install skill {% include ".icons/lucide/arrow-right.svg" %}</a>
+      <a href="{{ 'niquests-skill.zip' | url }}" download>{% include ".icons/lucide/download.svg" %}Download ZIP</a>
+    </div>
+  </aside>
+
+  <section class="migration" aria-labelledby="migrate">
+    <div>
+      <h2 id="migrate">Switch to Niquests</h2>
+      <p>Need a Requests alternative with HTTP/2 and HTTP/3? Start with one import. For HTTPX and aiohttp, compare sessions, redirects and streaming.</p>
+      <div class="destinations">
+        {% for client in ['Requests','HTTPX','aiohttp'] %}
+          <a href="{{ ('dev/migrate/#' ~ (client | lower)) | url }}">{{ client }} {% include ".icons/lucide/arrow-right.svg" %}</a>
+        {% endfor %}
+      </div>
+    </div>
+    <div class="patch">
+      <div>{% include ".icons/lucide/git-compare-arrows.svg" %}client.py</div>
+      <pre><del>import requests</del><ins>import niquests as requests</ins>
+r = requests.get(url, timeout=10)</pre>
+    </div>
+  </section>
+
+  <aside class="home-row sponsor" aria-labelledby="sponsor">
+    <span aria-hidden="true">{% include ".icons/lucide/heart.svg" %}</span>
+    <div>
+      <h2 id="sponsor">Help build what’s next for Niquests</h2>
+      <p>Your sponsorship gives us time to fix bugs, test new Python releases and improve HTTP/3.</p>
+    </div>
+    <div class="destinations">
+      <a href="https://github.com/sponsors/Ousret">Sponsor on GitHub {% include ".icons/lucide/arrow-up-right.svg" %}</a>
+    </div>
+  </aside>
+</div>
+{% endblock %}
+
+{% block footer %}
+<footer class="home-footer">
+  {% include "partials/copyright.html" %}
+  <nav aria-label="Footer">
+    <a href="{{ 'discover/' | url }}">Discover Niquests</a>
+    <a href="{{ 'tools/curl/' | url }}">Convert cURL</a>
+    <a href="{{ 'dev/contributing/' | url }}">Contribute</a>
+    <a href="{{ 'community/updates/' | url }}">Release notes</a>
+    <a href="{{ config.repo_url }}">GitHub {% include ".icons/lucide/arrow-up-right.svg" %}</a>
+  </nav>
+</footer>
+{% endblock %}

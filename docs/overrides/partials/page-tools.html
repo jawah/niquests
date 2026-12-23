@@ -1,0 +1,11 @@
+<div class="page-tools" hidden>
+  <button data-copy-page title="Copy Markdown">{% include ".icons/lucide/copy.svg" %}Copy page</button>
+  <button class="more-tools" aria-label="More page actions" aria-expanded="false" aria-controls="page-actions">
+    {% include ".icons/lucide/chevron-down.svg" %}
+  </button>
+  <div id="page-actions" hidden>
+    <button data-agent="{{ page.meta.agent_note | default('') | e }}">{% include ".icons/lucide/bot.svg" %}Copy for agent</button>
+    <a href="{{ page.meta.markdown | url }}">{% include ".icons/lucide/file-text.svg" %}View Markdown</a>
+    <button data-link>{% include ".icons/lucide/link.svg" %}Copy page link</button>
+  </div>
+</div>

@@ -1,0 +1,17 @@
+<div class="installer">
+  <div class="install-options" role="group" aria-label="Choose a package manager" hidden>
+    {% for name, icon, command in [
+      ('pip', 'python', 'pip install'),
+      ('uv', 'uv', 'uv add'),
+      ('PDM', 'pdm', 'pdm add'),
+      ('Poetry', 'poetry', 'poetry add')
+    ] %}
+      <button type="button" aria-pressed="{{ 'true' if loop.first else 'false' }}" data-command="{{ command }} niquests">
+        {% include "partials/manager-icon.html" %}{{ name }}
+      </button>
+    {% endfor %}
+  </div>
+  <button type="button" class="install" data-copy="pip install niquests" aria-label="Copy pip install niquests">
+    <span aria-hidden="true">$</span> <code aria-live="polite">pip install niquests</code> {% include ".icons/lucide/copy.svg" %}
+  </button>
+</div>

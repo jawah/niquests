@@ -12,4 +12,4 @@ coverage:
 
 docs:
 	nox -s docs
-	@echo "\033[95m\n\nBuild successful! View the docs homepage at docs/_build/html/index.html.\n\033[0m"
+	@echo "Preview the docs with python -m http.server 8765 --bind 127.0.0.1 --directory docs/_build/zensical"

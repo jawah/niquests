@@ -1,0 +1,209 @@
+[project]
+site_name = "Niquests"
+site_description = "A Python HTTP client with the Requests API, async sessions, HTTP/2 and HTTP/3. Try Niquests in your browser."
+site_author = "Ahmed Tahri and the Niquests contributors"
+site_url = "https://niquests.readthedocs.io/en/latest/"
+repo_url = "https://github.com/jawah/niquests"
+docs_dir = "docs/_build/markdown"
+site_dir = "docs/_build/zensical"
+extra_css = ["assets/niquests.css", "assets/examples.css"]
+extra_javascript = ["assets/docs.js", "assets/playground.js", "assets/navigation.js", "assets/examples.js"]
+copyright = "Niquests · Maintained fork of Requests · Apache-2.0"
+nav = [
+  { Home = "index.md" },
+  { "Start here" = [
+    { "Discover Niquests" = "discover/index.md" },
+    { "Installation" = "user/install.md" },
+    { "Quickstart" = "user/quickstart.md" },
+    { "Playground" = "playground/index.md" },
+    { "Agent skill" = "agents.md" },
+    { "Migration" = "dev/migrate.md" }
+  ] },
+  { "Examples" = [
+    { "All examples" = "cookbook/index.md" },
+    { "Working with APIs" = [
+      { "Build a GitHub API client" = "cookbook/api-client.md" },
+      { "List GitHub releases" = "cookbook/pagination.md" },
+      { "Send a form with a file" = "cookbook/form.md" },
+      { "Handle rate limits" = "cookbook/retries.md" },
+      { "Stay signed in" = "cookbook/login.md" },
+      { "Cache responses on disk" = "cookbook/cache.md" }
+    ] },
+    { "Concurrency models" = [
+      { "Check 20 package versions" = "cookbook/multiplex.md" },
+      { "Check website availability" = "cookbook/availability.md" },
+      { "Process 1,000 URLs" = "cookbook/bounded-concurrency.md" },
+      { "Process responses as they arrive" = "cookbook/as-completed.md" },
+      { "Compare concurrency models" = "cookbook/compare.md" }
+    ] },
+    { "Files and streaming" = [
+      { "Download a Python wheel" = "cookbook/download.md" },
+      { "Upload a CSV report" = "cookbook/upload.md" },
+      { "Download files in parallel" = "cookbook/parallel-downloads.md" },
+      { "Resume a download" = "cookbook/resume.md" },
+      { "Read a JSON Lines feed" = "cookbook/json-lines.md" }
+    ] },
+    { "Integrations" = [
+      { "Use Niquests as a FastAPI dependency" = "cookbook/fastapi-dependency.md" },
+      { "Test FastAPI and Flask" = "cookbook/fastapi-test.md" },
+      { "Stream an LLM reply" = "cookbook/chat.md" },
+      { "Receive WebSocket notifications" = "cookbook/websocket.md" },
+      { "Test an API client with pytest" = "cookbook/pytest-client.md" }
+    ] },
+    { "Inside Niquests" = [
+      { "Check HTTP/3 support" = "cookbook/http3-check.md" },
+      { "Diagnose a slow request" = "cookbook/diagnose.md" },
+      { "Choose DNS per service" = "cookbook/dns-routing.md" },
+      { "Compare three TLS backends" = "cookbook/tls-backends.md" },
+      { "Check certificate expiry" = "cookbook/certificate.md" },
+      { "Log outgoing requests" = "cookbook/request-log.md" },
+      { "Run Python in the browser" = "cookbook/browser-client.md" }
+    ] }
+  ] },
+  { "Essentials" = [
+    { "HTTP methods" = "guide/methods.md" },
+    { "Request bodies" = "guide/bodies.md" },
+    { "Responses and JSON" = "guide/responses.md" },
+    { "HTTP headers" = "guide/headers.md" },
+    { "Cookies" = "guide/cookies.md" },
+    { "Authentication" = "user/authentication.md" },
+    { "Custom authentication" = "guide/custom-auth.md" },
+    { "Redirects" = "guide/redirects.md" },
+    { "Timeouts and errors" = "guide/errors.md" }
+  ] },
+  { "Sessions and concurrency" = [
+    { "Sessions" = "user/advanced.md" },
+    { "Prepared requests" = "guide/prepared.md" },
+    { "Async and concurrency" = "guide/async.md" },
+    { "Multiplexing" = "guide/multiplexing.md" },
+    { "Connection pooling" = "guide/pooling.md" },
+    { "Event hooks and middleware" = "guide/hooks.md" },
+    { "Transport adapters" = "guide/adapters.md" }
+  ] },
+  { "Streaming and real-time" = [
+    { "Streaming downloads" = "guide/streaming.md" },
+    { "Uploads and progress" = "guide/uploads.md" },
+    { "WebSockets" = "guide/websockets.md" },
+    { "Server-sent events" = "guide/sse.md" }
+  ] },
+  { "HTTP protocols" = [
+    { "HTTP/2 and HTTP/3" = "guide/http3.md" },
+    { "Early responses and trailers" = "guide/trailers.md" }
+  ] },
+  { "DNS and networking" = [
+    { "DNS resolution" = "guide/dns.md" },
+    { "Custom resolvers" = "guide/custom-resolvers.md" },
+    { "Happy Eyeballs" = "guide/happy-eyeballs.md" },
+    { "Network interfaces" = "guide/interfaces.md" },
+    { "Proxies" = "guide/proxies.md" },
+    { "Unix domain sockets" = "guide/unix-sockets.md" },
+    { "Network timings" = "guide/timings.md" }
+  ] },
+  { "TLS and security" = [
+    { "Certificate verification" = "guide/certificates.md" },
+    { "Mutual TLS" = "guide/mtls.md" },
+    { "Certificate pinning" = "guide/pinning.md" },
+    { "Certificate revocation" = "guide/revocation.md" },
+    { "Switch TLS backends" = "guide/backends.md" },
+    { "TLS impersonation" = "guide/fingerprints.md" },
+    { "Encrypted Client Hello" = "guide/ech.md" }
+  ] },
+  { "Runtimes and integrations" = [
+    { "Browser and Pyodide" = "guide/pyodide.md" },
+    { "WASI" = "guide/wasi.md" },
+    { "Test WSGI and ASGI" = "guide/testing.md" }
+  ] },
+  { "Extensions" = [
+    { "Explore extensions" = "community/extensions.md" },
+    { "Response caching" = "extensions/cache.md" },
+    { "HTTP testing" = "extensions/testing.md" },
+    { "OpenTelemetry" = "extensions/tracing.md" },
+    { "Requests compatibility" = "extensions/requests.md" }
+  ] },
+  { "Interactive tools" = [
+    { "cURL to Python" = "tools/curl.md" },
+    { "Build a session" = "tools/session.md" },
+    { "Request lifecycle" = "tools/lifecycle.md" },
+    { "Exception navigator" = "tools/exceptions.md" },
+    { "Runtime compatibility" = "tools/compatibility.md" }
+  ] },
+  { "API references" = [
+    { "Overview" = "api/index.md" },
+    { "Request functions" = "api/functions.md" },
+    { "Sessions" = "api/sessions.md" },
+    { "Requests and responses" = "api/models.md" },
+    { "Configuration" = "api/configuration.md" },
+    { "Exceptions" = "api/exceptions.md" },
+    { "Authentication" = "api/auth.md" },
+    { "Hooks and limiters" = "api/hooks.md" },
+    { "Cookies" = "api/cookies.md" },
+    { "Status codes" = "api/status-codes.md" },
+    { "Adapters" = "api/adapters.md" },
+    { "Typing" = "api/typing.md" }
+  ] },
+  { "Contribute" = [
+    { "Getting started" = "dev/contributing.md" },
+    { "Your first contribution" = "dev/contributing/first-change.md" },
+    { "Inside Niquests" = "tools/architecture.md" },
+    { "Running tests" = "dev/contributing/running-tests.md" },
+    { "Writing tests" = "dev/contributing/writing-tests.md" },
+    { "Advanced testing" = "dev/contributing/advanced-tests.md" },
+    { "Writing documentation" = "dev/contributing/documentation.md" },
+    { "Submitting a change" = "dev/contributing/pull-requests.md" },
+    { "Reporting issues" = "dev/contributing/reporting-issues.md" }
+  ] },
+  { "Community" = [
+    { "Frequently asked questions" = "community/faq.md" },
+    { "Support" = "community/support.md" },
+    { "Security" = "community/vulnerabilities.md" },
+    { "Authors" = "dev/authors.md" },
+    { "Release process" = "community/release-process.md" },
+    { "Release notes" = "community/updates.md" },
+    { "Migrating to 3.x" = "dev/v3.md" }
+  ] }
+]
+
+[project.theme]
+custom_dir = "docs/overrides"
+variant = "modern"
+language = "en"
+font = false
+logo = "assets/niquests.svg"
+favicon = "favicon.ico"
+features = ["content.code.copy", "content.tabs.link", "navigation.footer", "navigation.path", "navigation.top", "search.highlight"]
+
+[[project.theme.palette]]
+scheme = "default"
+toggle.icon = "lucide/moon"
+toggle.name = "Switch to dark mode"
+
+[[project.theme.palette]]
+scheme = "slate"
+toggle.icon = "lucide/sun"
+toggle.name = "Switch to light mode"
+
+[project.extra.styles]
+home = "assets/home.css"
+releases = "assets/releases.css"
+
+[project.extra.analytics]
+provider = "google"
+property = "G-F8C2DJ1CJN"
+
+[project.markdown_extensions]
+admonition = {}
+attr_list = {}
+def_list = {}
+footnotes = {}
+md_in_html = {}
+tables = {}
+toc.permalink = true
+pymdownx.details = {}
+pymdownx.highlight.anchor_linenums = false
+pymdownx.highlight.line_spans = "__codelineno"
+pymdownx.highlight.pygments_lang_class = true
+pymdownx.inlinehilite = {}
+pymdownx.superfences = {}
+pymdownx.tabbed.alternate_style = true
+pymdownx.tabbed.combine_header_slug = true
+pymdownx.magiclink = {}

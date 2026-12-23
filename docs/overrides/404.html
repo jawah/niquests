@@ -1,0 +1,10 @@
+{% extends "main.html" %}
+{% block content %}
+  <section class="missing-page">
+    <strong>{% include ".icons/lucide/unplug.svg" %}HTTP 404</strong>
+    <h1>Page not found</h1>
+    <p>This link may point to an older version of the documentation.</p>
+    <button class="md-button md-button--primary">Search the docs</button>
+    <p><a href="{{ 'user/quickstart/' | url }}">Quickstart</a> · <a href="{{ 'discover/' | url }}">Discover Niquests</a> · <a href="{{ 'api/' | url }}">API references</a> · <a href="{{ 'community/updates/' | url }}">Release notes</a></p>
+  </section>
+{% endblock %}
