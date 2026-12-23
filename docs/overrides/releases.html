@@ -1,0 +1,21 @@
+{% extends "main.html" %}
+{% block content %}
+  {% include "partials/page-tools.html" %}
+  <div class="history">
+    <div class="history-body">
+      <h1 id="release-history">Release notes</h1>
+      <search class="release-controls" hidden>
+        <label>{% include ".icons/lucide/search.svg" %}<input type="search" aria-label="Filter release notes" placeholder="Find a version, feature or fix…"></label>
+        <select aria-label="Jump to release"><option value="">Jump to version</option></select>
+        <button type="button" aria-pressed="false">{% include ".icons/lucide/shield-check.svg" %}Security only</button>
+      </search>
+      <div class="history-status">
+        <span class="history-count" role="status"></span>
+        <button class="clear-filters" hidden>Clear filters</button>
+      </div>
+      {{ page.content }}
+    </div>
+    <aside class="history-years" aria-label="Releases by year"><strong>Releases by year</strong></aside>
+  </div>
+  <script src="{{ 'assets/releases.js' | url }}"></script>
+{% endblock %}

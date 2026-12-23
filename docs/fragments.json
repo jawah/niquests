@@ -1,0 +1,101 @@
+{
+  "": {
+    "beloved-features": "discover#discover-niquests",
+    "the-user-guide": "user/quickstart#quickstart",
+    "the-api-documentation-guide": "api#api-reference",
+    "the-community-guide": "community/support#support",
+    "the-contributor-guide": "dev/contributing#contributors-guide"
+  },
+  "dev/contributing": {
+    "contribution-suitability": "dev/contributing/pull-requests",
+    "steps-for-submitting-code": "dev/contributing/pull-requests",
+    "code-review": "dev/contributing/pull-requests",
+    "code-style": "dev/contributing/pull-requests",
+    "local-protocol-and-revocation-tests": "dev/contributing/advanced-tests",
+    "documentation-contributions": "dev/contributing/documentation",
+    "record-a-native-example": "dev/contributing/documentation",
+    "bug-reports": "dev/contributing/reporting-issues",
+    "feature-requests": "dev/contributing/reporting-issues"
+  },
+  "cookbook": {
+    "track-an-upload": "cookbook/upload",
+    "fetch-1000-urls-with-bounded-concurrency": "cookbook/bounded-concurrency",
+    "read-a-streaming-chat-response": "cookbook/chat",
+    "keep-a-websocket-open": "cookbook/websocket",
+    "test-a-fastapi-endpoint": "cookbook/fastapi-test",
+    "resume-a-download": "cookbook/resume",
+    "compare-two-tls-backends": "cookbook/tls-backends"
+  },
+  "guide/fingerprints": {
+    "encrypted-client-hello": "guide/ech"
+  },
+  "guide/dns": {
+    "disable-either-ipv4-or-ipv6": "guide/interfaces",
+    "setting-the-source-network-adapter": "guide/interfaces",
+    "happy-eyeballs": "guide/happy-eyeballs"
+  },
+  "guide/proxies": {
+    "unix-sockets": "guide/unix-sockets",
+    "basic-usage": "guide/unix-sockets",
+    "url-format": "guide/unix-sockets",
+    "concurrent-connections": "guide/unix-sockets",
+    "websocket-and-sse": "guide/unix-sockets"
+  },
+  "guide/adapters": {
+    "compliance": "guide/responses",
+    "encodings": "guide/responses",
+    "http-verbs": "guide/methods",
+    "retrieving-and-inspecting-a-resource": "guide/methods",
+    "submitting-and-modifying-representations": "guide/methods",
+    "querying-with-a-request-body": "guide/methods",
+    "custom-verbs": "guide/methods",
+    "link-headers": "guide/headers",
+    "header-ordering": "guide/headers"
+  },
+  "guide/headers": {
+    "cookies": "guide/cookies"
+  },
+  "guide/timings": {
+    "scale-your-session-pool": "guide/pooling",
+    "pool-connections": "guide/pooling",
+    "pool-maxsize": "guide/pooling",
+    "inspecting-pooling-state-or-connections": "guide/pooling"
+  },
+  "user/advanced": {
+    "request-and-response-objects": "guide/prepared",
+    "prepared-requests": "guide/prepared"
+  },
+  "guide/hooks": {
+    "custom-authentication": "guide/custom-auth"
+  },
+  "guide/certificates": {
+    "client-certificates": "guide/mtls",
+    "dns-with-mtls": "guide/mtls",
+    "in-memory-certificates": "guide/mtls",
+    "verify-certificate-fingerprint": "guide/pinning"
+  },
+  "api/cookies": {
+    "niquests.codes": "api/status-codes"
+  },
+  "community/extensions": {
+    "niquests-cache": "extensions/cache",
+    "niquests-mock": "extensions/testing",
+    "opentelemetry-instrumentation-niquests": "extensions/tracing",
+    "requests-cache": "extensions/requests",
+    "responses": "extensions/requests",
+    "betamax": "extensions/requests",
+    "requests-toolbelt": "extensions/requests",
+    "requests-aws4auth": "extensions/requests",
+    "requests-file": "extensions/requests",
+    "requests-mock": "extensions/requests",
+    "requests-ntlm": "extensions/requests",
+    "requests-unixsocket": "extensions/requests",
+    "requests-futures": "extensions/requests",
+    "requests-kerberos": "extensions/requests",
+    "requests-pkcs12": "extensions/requests",
+    "requests-ntlm3": "extensions/requests",
+    "requests-gssapi": "extensions/requests",
+    "requests-oauthlib": "extensions/requests",
+    "vcrpy": "extensions/requests"
+  }
+}

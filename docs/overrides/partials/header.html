@@ -1,0 +1,83 @@
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid{% if page and page.meta and page.meta.markdown == 'markdown/index.md' %} at-hero{% endif %}" aria-label="Main navigation">
+    <label class="md-header__button md-icon" for="__drawer" aria-label="Menu">
+      {% include ".icons/lucide/menu.svg" %}
+    </label>
+    <a class="brand" data-md-component="logo" href="{{ nav.homepage.url | url }}" aria-label="Niquests">
+      <img src="{{ config.theme.logo | url }}" width="36" height="36" alt="">
+      <span>Niquests</span>
+    </a>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis"><div class="md-header__topic"></div><div class="md-header__topic" data-md-component="header-topic"></div></div>
+    </div>
+    <div class="main-links">
+      {% set section = (page.url | default('') | split('/'))[0] if page and page.url else '' %}
+      {% if page and page.url == 'community/extensions/' %}{% set section = 'extensions' %}{% endif %}
+      {% if page and page.meta and page.meta.contributor %}{% set section = 'contribute' %}{% endif %}
+      {% for label, path in [('Guides','user/install/'), ('Examples','cookbook/'), ('Playground','playground/'), ('Extensions','community/extensions/'), ('API references','api/')] %}
+        <a href="{{ path | url }}"{% if page and page.url == path %} aria-current="page"{% elif (label == 'Examples' and section == 'cookbook') or (label == 'Extensions' and section == 'extensions') or (label == 'API references' and section == 'api') or (label == 'Guides' and section in ['user','guide','dev','community','discover','agents']) %} aria-current="location"{% endif %}>{{ label }}</a>
+      {% endfor %}
+      <details class="tool-directory">
+        <summary{% if section == "tools" %} aria-current="location"{% endif %}>Tools {% include ".icons/lucide/chevron-down.svg" %}</summary>
+        <div class="tool-menu">
+          {% for heading, items in [
+            ('Build and configure', [
+              ('Build a session','sliders-horizontal','session'), ('Convert cURL to Python','square-terminal','curl'),
+              ('Check runtime support','blocks','compatibility')
+            ]),
+            ('Explore and debug', [
+              ('Exception navigator','braces','exceptions'), ('Request lifecycle','route','lifecycle'),
+              ('Inside Niquests','layers','architecture')
+            ])
+          ] %}
+            <div>
+              <strong>{{ heading }}</strong>
+              {% for name, icon, key in items %}
+                {% set destination = 'tools/' ~ key ~ '/' %}
+                <a href="{{ destination | url }}"{% if page and page.url == destination %} aria-current="page"{% endif %}>{% include ".icons/lucide/" ~ icon ~ ".svg" %}{{ name }}</a>
+              {% endfor %}
+            </div>
+          {% endfor %}
+          <a class="explore-all" href="{{ 'discover/' | url }}">Discover all features {% include ".icons/lucide/arrow-right.svg" %}</a>
+        </div>
+      </details>
+      <a href="{{ 'dev/contributing/' | url }}"{% if page and page.url == 'dev/contributing/' %} aria-current="page"{% elif section == 'contribute' %} aria-current="location"{% endif %}>Contribute</a>
+    </div>
+    <button class="contents-toggle md-icon" type="button" aria-label="On this page" title="On this page" aria-expanded="false" hidden>
+      {% include ".icons/lucide/list.svg" %}
+    </button>
+    <a class="repo-stars" href="{{ config.repo_url }}/stargazers" title="GitHub stars" aria-label="2,482 GitHub stars">
+      {% include ".icons/lucide/star.svg" %}<span>2,482</span>
+    </a>
+    <label class="md-header__button md-icon" for="__search" aria-label="Search">
+      {% include ".icons/lucide/search.svg" %}
+    </label>
+    {% include "partials/search.html" %}
+    {% include "partials/palette.html" %}
+    {% include "partials/javascripts/palette.html" %}
+    <a class="agent-link md-icon" href="{{ 'agents/' | url }}" aria-label="Niquests skill for coding agents" title="Niquests skill for coding agents">{% include ".icons/lucide/bot.svg" %}</a>
+    <a class="gh md-icon" href="{{ config.repo_url }}" aria-label="Niquests on GitHub">
+      {% include ".icons/simple/github.svg" %}
+    </a>
+  </nav>
+</header>
+<template id="quick-actions">
+  <div class="quick-actions" role="listbox" aria-label="Quick actions">
+    {% for label, icon, path in [
+      ('Open playground','terminal','playground/'), ('Copy install command','copy',''),
+      ('Convert cURL to Python','square-terminal','tools/curl/'),
+      ('Download agent skill','download','niquests-skill.zip'),
+      ('Build a session','sliders-horizontal','tools/session/'),
+      ('Explore the request lifecycle','route','tools/lifecycle/'),
+      ('Browse examples','book-open','cookbook/'), ('Find an API symbol','braces','api/'),
+      ('Browse extensions','blocks','community/extensions/'),
+      ('Contribute to Niquests','git-pull-request','dev/contributing/'),
+      ('Build a test command','flask-conical','dev/contributing/running-tests/'),
+      ('Search release notes','history','community/updates/'),
+      ('Explore HTTP exceptions','circle-alert','tools/exceptions/'),
+      ('Check runtime support','table','tools/compatibility/'), ('Explore the architecture','layers','tools/architecture/')
+    ] %}
+      <a role="option" tabindex="-1" {% if path %}href="{{ path | url }}"{% endif %}{% if path == 'niquests-skill.zip' %} download{% endif %}>{% include ".icons/lucide/" ~ icon ~ ".svg" %}{{ label }}</a>
+    {% endfor %}
+  </div>
+</template>

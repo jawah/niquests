@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="-50 -50 100 100">
+  <title>Niquests</title>
+  <style>
+    .teal { color:#007e7b; }
+    .blue { color:#3660ca; }
+    .violet { color:#8550bb; }
+    .orange { color:#ed721b; }
+    .ink { color:#092936; }
+    .aqua { color:#10ad9d; }
+    .track { color:#ccdadd; }
+    @media (prefers-color-scheme: dark) {
+      .teal { color:#64e6d3; }
+      .blue { color:#85b6ff; }
+      .violet { color:#c6a9ff; }
+      .orange { color:#ff9e59; }
+      .ink { color:#eef4fa; }
+      .aqua { color:#22bbbc; }
+      .track { color:#334455; }
+    }
+
+    text { font-family:"Plus Jakarta Sans", Arial, sans-serif; text-anchor:middle; }
+    @media (min-width:64px) {
+      :root { width:100%; height:100%; }
+    }
+  </style>
+  <g class="track" fill="none" stroke="currentColor" stroke-width="10" stroke-opacity=".32">
+    <ellipse rx="43" ry="18" transform="rotate(-32)"/>
+    <ellipse rx="43" ry="18" transform="rotate(28)"/>
+    <ellipse rx="43" ry="18" transform="rotate(88)"/>
+  </g>
+  <g fill="currentColor">
+    <text class="blue" transform="translate(9.44 -19.56) rotate(30)" y="2.34" font-size="6.89" font-weight="800" textLength="25" lengthAdjust="spacingAndGlyphs">HTTP/3</text>
+    <text class="teal" transform="translate(17.59 9.41) rotate(-90)" y="2.88" font-size="8.46" font-weight="600" textLength="25" lengthAdjust="spacingAndGlyphs">Async</text>
+    <text class="violet" transform="translate(-20.52 -6.79) rotate(-90)" y="2.38" font-size="7.01" font-weight="700" textLength="25" lengthAdjust="spacingAndGlyphs">HTTP/2</text>
+    <text class="orange" transform="translate(11.17 36) rotate(-60)" y="3.06" font-size="9" font-weight="600" textLength="23.74" lengthAdjust="spacingAndGlyphs">QUIC</text>
+    <text class="aqua" transform="translate(-38.33 -17.57) rotate(-75)" y="2.89" font-size="8.49" font-weight="750" textLength="25" lengthAdjust="spacingAndGlyphs">OCSP</text>
+    <text class="ink" transform="translate(-9.46 -38.42) rotate(-45)" y="2.3" font-size="6.75" font-weight="650" textLength="14.36" lengthAdjust="spacingAndGlyphs">DNS</text>
+    <text class="teal" transform="translate(39.93 -14.17) rotate(-75)" y="3.06" font-size="9" font-weight="800" textLength="15.02" lengthAdjust="spacingAndGlyphs">WS</text>
+    <text class="violet" transform="translate(-8.68 34.43) rotate(60)" y="3.06" font-size="9" font-weight="600" textLength="18.48" lengthAdjust="spacingAndGlyphs">Fast</text>
+    <text class="blue" transform="translate(35.7 20.27) rotate(-60)" y="3.06" font-size="9" font-weight="700" textLength="15.58" lengthAdjust="spacingAndGlyphs">TLS</text>
+    <text class="teal" transform="translate(-5.7 21.22) rotate(30)" y="1.93" font-size="5.67" font-weight="600" textLength="25" lengthAdjust="spacingAndGlyphs">Multiplex</text>
+    <text class="orange" transform="translate(-15.59 -23.53) rotate(15)" y="2.04" font-size="6" font-weight="750" textLength="21.02" lengthAdjust="spacingAndGlyphs">Python</text>
+    <text class="ink" transform="translate(-31.62 25.6) rotate(30)" y="2.04" font-size="6" font-weight="650" textLength="12.76" lengthAdjust="spacingAndGlyphs">DoH</text>
+    <text class="aqua" transform="translate(-33.68 8.84) rotate(-60)" y="2.04" font-size="6" font-weight="800" textLength="14.48" lengthAdjust="spacingAndGlyphs">Trust</text>
+    <text class="blue" transform="translate(13.1 -31.92) rotate(60)" y="1.87" font-size="5.51" font-weight="600" textLength="25" lengthAdjust="spacingAndGlyphs">Requests</text>
+    <text class="teal" transform="translate(-30.17 -4.16) rotate(45)" y="2.04" font-size="6" font-weight="700" textLength="11.32" lengthAdjust="spacingAndGlyphs">SSE</text>
+    <text class="violet" transform="translate(34.03 2.78) rotate(45)" y="2.04" font-size="6" font-weight="600" textLength="24.16" lengthAdjust="spacingAndGlyphs">HTTP/1.1</text>
+    <text class="orange" transform="translate(8.54 -12.74) rotate(30)" y="1.53" font-size="4.5" font-weight="750" textLength="11" lengthAdjust="spacingAndGlyphs">Sync</text>
+    <text class="aqua" transform="translate(31.85 -27.6) rotate(15)" y="1.7" font-size="5" font-weight="650" textLength="20.34" lengthAdjust="spacingAndGlyphs">Pyodide</text>
+    <text class="ink" transform="translate(-6.65 13.27) rotate(30)" y="2.04" font-size="6" font-weight="800" textLength="15.88" lengthAdjust="spacingAndGlyphs">WASI</text>
+    <text class="teal" transform="translate(-14.29 -0.23) rotate(90)" y="1.19" font-size="3.5" font-weight="600" textLength="12.4" lengthAdjust="spacingAndGlyphs">Proxies</text>
+    <text class="violet" transform="translate(-6.41 -15.83) rotate(-30)" y="1.01" font-size="2.96" font-weight="700" textLength="14.92" lengthAdjust="spacingAndGlyphs">Streaming</text>
+    <text class="blue" transform="translate(6.52 19.32) rotate(15)" y="1.7" font-size="5" font-weight="600" textLength="10.56" lengthAdjust="spacingAndGlyphs">ECH</text>
+    <text class="teal" transform="translate(-10.62 -26.66) rotate(15)" y="0.79" font-size="2.32" font-weight="750" textLength="13.42" lengthAdjust="spacingAndGlyphs">WebSocket</text>
+    <text class="orange" transform="translate(-21.69 10.43) rotate(30)" y="1.53" font-size="4.5" font-weight="650" textLength="10.9" lengthAdjust="spacingAndGlyphs">ASGI</text>
+    <text class="ink" transform="translate(-18.9 24.84) rotate(-15)" y="1.19" font-size="3.5" font-weight="800" textLength="9.66" lengthAdjust="spacingAndGlyphs">WSGI</text>
+    <text class="aqua" transform="translate(0.06 -45.68) rotate(15)" y="1.19" font-size="3.5" font-weight="600" textLength="9.22" lengthAdjust="spacingAndGlyphs">mTLS</text>
+    <text class="blue" transform="translate(9.57 -28.27) rotate(60)" y="1.36" font-size="4" font-weight="700" textLength="7.92" lengthAdjust="spacingAndGlyphs">CRL</text>
+    <text class="teal" transform="translate(25.67 5.08) rotate(-45)" y="1.02" font-size="3" font-weight="600" textLength="7.34" lengthAdjust="spacingAndGlyphs">HTTP</text>
+    <text class="violet" transform="translate(-39.43 18.68) rotate(-75)" y="1.02" font-size="3" font-weight="750" textLength="6.8" lengthAdjust="spacingAndGlyphs">DoQ</text>
+    <text class="orange" transform="translate(21.45 -7.04) rotate(90)" y="1.02" font-size="3" font-weight="650" textLength="6.24" lengthAdjust="spacingAndGlyphs">IPv6</text>
+    <text class="aqua" transform="translate(23.49 23.57)" y="0.85" font-size="2.5" font-weight="800" textLength="6.66" lengthAdjust="spacingAndGlyphs">JSON</text>
+    <text class="teal" transform="translate(6.51 12.57) rotate(-30)" y="0.85" font-size="2.5" font-weight="700" textLength="7.36" lengthAdjust="spacingAndGlyphs">Rustls</text>
+    <text class="violet" transform="translate(-35.17 -0.67) rotate(45)" y="0.85" font-size="2.5" font-weight="600" textLength="5.44" lengthAdjust="spacingAndGlyphs">Pool</text>
+    <text class="blue" transform="translate(1.08 -41.77) rotate(15)" y="0.92" font-size="2.7" font-weight="750" textLength="4.46" lengthAdjust="spacingAndGlyphs">API</text>
+    <text class="orange" transform="translate(-1.02 45.44) rotate(15)" y="0.75" font-size="2.2" font-weight="800" textLength="5.4" lengthAdjust="spacingAndGlyphs">Sync</text>
+    <text class="ink" transform="translate(33.09 -21.52) rotate(45)" y="0.92" font-size="2.7" font-weight="600" textLength="5.2" lengthAdjust="spacingAndGlyphs">DoT</text>
+    <text class="aqua" transform="translate(-12.44 -16.51) rotate(-30)" y="1.2" font-size="3.53" font-weight="700" textLength="4.4" lengthAdjust="spacingAndGlyphs">py</text>
+    <text class="violet" transform="translate(24.94 27.66)" y="1.6" font-size="4.7" font-weight="650" textLength="5.58" lengthAdjust="spacingAndGlyphs">h2</text>
+    <text class="orange" transform="translate(-28.62 -23.88)" y="0.92" font-size="2.7" font-weight="800" textLength="3.26" lengthAdjust="spacingAndGlyphs">h3</text>
+    <text class="violet" transform="translate(-17.45 8.84) rotate(30)" y="0.75" font-size="2.2" font-weight="750" textLength="5.84" lengthAdjust="spacingAndGlyphs">QUIC</text>
+    <text class="orange" transform="translate(-20.63 28.9) rotate(-15)" y="1.03" font-size="3.03" font-weight="600" textLength="4.98" lengthAdjust="spacingAndGlyphs">WS</text>
+    <text class="aqua" transform="translate(9.44 14.4) rotate(-30)" y="0.92" font-size="2.7" font-weight="600" textLength="4.64" lengthAdjust="spacingAndGlyphs">TLS</text>
+    <text class="violet" transform="translate(-15.87 -11.69) rotate(-90)" y="0.75" font-size="2.2" font-weight="800" textLength="4.66" lengthAdjust="spacingAndGlyphs">DoH</text>
+    <text class="ink" transform="translate(24.83 1.1) rotate(-45)" y="0.75" font-size="2.2" font-weight="600" textLength="4.16" lengthAdjust="spacingAndGlyphs">SSE</text>
+    <text class="violet" transform="translate(33.83 -13.84) rotate(-75)" y="0.92" font-size="2.7" font-weight="650" textLength="6.54" lengthAdjust="spacingAndGlyphs">Sync</text>
+    <text class="aqua" transform="translate(4.19 -37.07) rotate(45)" y="0.75" font-size="2.2" font-weight="750" textLength="4.62" lengthAdjust="spacingAndGlyphs">ECH</text>
+    <text class="teal" transform="translate(-9.55 -10.56) rotate(-30)" y="0.75" font-size="2.2" font-weight="800" textLength="5.42" lengthAdjust="spacingAndGlyphs">ASGI</text>
+    <text class="ink" transform="translate(16.44 -8.43) rotate(30)" y="0.75" font-size="2.2" font-weight="750" textLength="5.44" lengthAdjust="spacingAndGlyphs">HTTP</text>
+    <text class="violet" transform="translate(27.78 -24.23) rotate(15)" y="0.75" font-size="2.2" font-weight="800" textLength="4.66" lengthAdjust="spacingAndGlyphs">IPv6</text>
+    <text class="orange" transform="translate(32.58 -5.58) rotate(-60)" y="0.75" font-size="2.2" font-weight="600" textLength="2.7" lengthAdjust="spacingAndGlyphs">py</text>
+    <text class="teal" transform="translate(-28.29 -26.93)" y="0.92" font-size="2.7" font-weight="800" textLength="3.22" lengthAdjust="spacingAndGlyphs">h2</text>
+    <text class="violet" transform="translate(9.14 25.82) rotate(15)" y="1.09" font-size="3.2" font-weight="600" textLength="3.82" lengthAdjust="spacingAndGlyphs">h3</text>
+    <text class="teal" transform="translate(-36.43 5.12) rotate(-60)" y="0.75" font-size="2.2" font-weight="600" textLength="6.5" lengthAdjust="spacingAndGlyphs">Async</text>
+    <text class="teal" transform="translate(13.88 -5.64) rotate(90)" y="0.75" font-size="2.2" font-weight="700" textLength="3.64" lengthAdjust="spacingAndGlyphs">WS</text>
+    <text class="violet" transform="translate(-18.97 18.96) rotate(75)" y="0.75" font-size="2.2" font-weight="650" textLength="4.8" lengthAdjust="spacingAndGlyphs">Pool</text>
+    <text class="orange" transform="translate(22.74 -25.59)" y="0.75" font-size="2.2" font-weight="800" textLength="3.66" lengthAdjust="spacingAndGlyphs">API</text>
+    <text class="ink" transform="translate(0.66 -15.4) rotate(30)" y="0.92" font-size="2.7" font-weight="700" textLength="3.26" lengthAdjust="spacingAndGlyphs">h3</text>
+    <text class="aqua" transform="translate(-35.83 27.98) rotate(30)" y="0.75" font-size="2.2" font-weight="600" textLength="7.78" lengthAdjust="spacingAndGlyphs">HTTP/3</text>
+    <text class="violet" transform="translate(33.31 9.37) rotate(60)" y="0.92" font-size="2.7" font-weight="600" textLength="4.34" lengthAdjust="spacingAndGlyphs">API</text>
+    <text class="ink" transform="translate(-0.12 43.05) rotate(15)" y="0.75" font-size="2.2" font-weight="650" textLength="2.72" lengthAdjust="spacingAndGlyphs">py</text>
+    <text class="teal" transform="translate(35.05 -4.1) rotate(-60)" y="1.03" font-size="3.03" font-weight="700" textLength="3.6" lengthAdjust="spacingAndGlyphs">h2</text>
+    <text class="violet" transform="translate(18.03 23.83) rotate(15)" y="0.75" font-size="2.2" font-weight="600" textLength="2.64" lengthAdjust="spacingAndGlyphs">h3</text>
+  </g>
+  <g fill="currentColor" font-weight="800" font-size="3.3">
+    <circle r="7.2" class="track"/>
+    <text y="-2.5" class="orange">QUIC</text>
+    <text y=".9" class="teal">HTTP/3</text>
+    <text y="4.3" class="blue">TLS</text>
+  </g>
+</svg>

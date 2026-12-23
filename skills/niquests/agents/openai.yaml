@@ -1,0 +1,4 @@
+interface:
+  display_name: "Niquests"
+  short_description: "Build efficient Niquests clients and review session safety"
+  default_prompt: "Use $niquests to review session reuse, concurrency and credential scope in this client, then verify the proposed changes with a local test."

@@ -1,0 +1,53 @@
+<nav class="feature-cloud" aria-label="Explore Niquests features">
+  {% for group in [
+    [
+      ('HTTP/3 over QUIC', 'zap', 'orange', 'guide/http3/', 'A lost packet on one stream needn’t stall the others.'),
+      ('HTTP trailers', 'list-end', 'blue', 'guide/trailers/#http-trailers', 'Read a checksum sent after the last byte of a download.'),
+      ('103 Early Hints', 'timer-reset', 'violet', 'guide/trailers/#early-responses', 'Read preload links before the final response arrives.')
+    ],
+    [
+      ('Async sessions', 'workflow', 'blue', 'guide/async/', 'Reuse connections across tasks with AsyncSession.'),
+      ('Python in the browser', 'panels-top-left', 'violet', 'guide/pyodide/', 'Run Niquests in a browser tab with Pyodide.', 'Pyodide'),
+      ('WASI components', 'box', 'teal', 'guide/wasi/', 'Make requests from a sandboxed WebAssembly component.')
+    ],
+    [
+      ('TLS impersonation', 'fingerprint', 'teal', 'guide/fingerprints/', 'Choose a browser-like TLS handshake for a session.'),
+      ('Encrypted Client Hello', 'lock-keyhole', 'orange', 'guide/ech/', 'Encrypt the server name in the TLS handshake with ECH.', 'ECH'),
+      ('Certificate pinning', 'scan-line', 'blue', 'guide/pinning/', 'Match a server certificate against a trusted fingerprint.', 'Cert pinning')
+    ],
+    [
+      ('WebSockets', 'radio', 'violet', 'guide/websockets/', 'Send and receive messages over one persistent connection.'),
+      ('Server-Sent Events', 'audio-lines', 'teal', 'guide/sse/', 'Read live updates one event at a time without polling.', 'SSE'),
+      ('WSGI & ASGI', 'cable', 'orange', 'guide/testing/', 'Test a Python web app in memory without starting a server.')
+    ],
+    [
+      ('Multiplexing', 'layers', 'orange', 'guide/multiplexing/', 'Send concurrent requests on one HTTP/2 or HTTP/3 connection.'),
+      ('Lazy responses', 'hourglass', 'violet', 'guide/multiplexing/#lazy-responses-and-manual-scheduling', 'Use session.gather() to choose which responses to wait for.'),
+      ('Sync concurrency', 'git-fork', 'teal', 'cookbook/multiplex/', 'Send concurrent requests without asyncio or a thread pool.')
+    ],
+    [
+      ('DNS over HTTPS', 'globe', 'blue', 'guide/dns/', 'Encrypt hostname lookups between you and your DNS resolver.'),
+      ('DNS over QUIC', 'globe-lock', 'orange', 'guide/dns/#supported-dns-urls', 'Send encrypted DNS queries over dedicated QUIC streams.'),
+      ('Happy Eyeballs', 'split', 'violet', 'guide/happy-eyeballs/', 'Try IPv4 and IPv6 in parallel when one connection stalls.')
+    ],
+    [
+      ('TLS backends', 'shield-check', 'teal', 'guide/backends/', 'Use OpenSSL, Rustls and BoringSSL in the same process.'),
+      ('Mutual TLS', 'key-round', 'blue', 'guide/mtls/', 'Present a client certificate to prove your app’s identity.'),
+      ('OCSP & CRL', 'badge-check', 'orange', 'guide/revocation/', 'Check whether a certificate has been revoked.')
+    ]
+  ] %}
+    {% set position = loop.index %}
+    <span class="feature-slot">
+      {% for item in group %}
+        {% set title, icon, color, path, hint = item[:5] %}
+        {% set tip = 'feature-' ~ position ~ '-' ~ loop.index %}
+        <a href="{{ path | url }}" aria-label="{{ title }}" aria-describedby="{{ tip }}"
+           style="--hue:var(--{{ color }})"{% if not loop.first %} hidden{% endif %}>
+          {% include ".icons/lucide/" ~ icon ~ ".svg" %}
+          {% if item[5] %}<span class="long">{{ title }}</span><span class="short">{{ item[5] }}</span>{% else %}{{ title }}{% endif %}
+          <span id="{{ tip }}" role="tooltip">{{ hint }}</span>
+        </a>
+      {% endfor %}
+    </span>
+  {% endfor %}
+</nav>

@@ -1,0 +1,3387 @@
+{
+  "python": "CPython 3.12.16",
+  "platform": "Darwin",
+  "recorded": "2026-12-23T06:53:45+00:00",
+  "packages": {
+    "niquests": "3.21.6",
+    "urllib3-future": "2.25.912",
+    "qh3": "2.1.2",
+    "rtls": "2026.10.3",
+    "utls": "2026.10.3",
+    "wsproto": "1.3.2",
+    "httpx": "0.29.0",
+    "aiohttp": "3.14.5",
+    "requests": "2.34.2"
+  },
+  "dependencies": "e67f39cdfe67203b72985e81fc6b70acfb75a535e0a970ba550266a020d525a7",
+  "examples": {
+    "transport-version": {
+      "source": "dd20e90369578d7d2f817a1904bce9a71d47a0f984d4611666974639d8aad9a3",
+      "duration": 117,
+      "lines": [
+        [
+          99,
+          "2.25.912"
+        ]
+      ]
+    },
+    "faq-multiplexing": {
+      "source": "86409432492926cf124ab9d05c4c4ba2c2f30136bfa55651e74fb59e00f65b6b",
+      "duration": 1561,
+      "lines": [
+        [
+          1540,
+          "[200, 200, 200]"
+        ]
+      ]
+    },
+    "as-completed": {
+      "source": "f8a44d4df7a36479a2824b3a0e9620b9b0521607837b116be6f4ea041d2b3d88",
+      "duration": 1466,
+      "lines": [
+        [
+          419,
+          "/get 200"
+        ],
+        [
+          1421,
+          "/delay/1 200"
+        ]
+      ]
+    },
+    "as-completed_async": {
+      "source": "5c864b66de1e834523c444dd608d602241c39c73766ba1bcb3b6bd6130b49a6a",
+      "duration": 1457,
+      "lines": [
+        [
+          422,
+          "/get 200"
+        ],
+        [
+          1419,
+          "/delay/1 200"
+        ]
+      ]
+    },
+    "bounded-concurrency": {
+      "source": "acdf91ff860e656957c6a4c538ab0c7468242115e42edd7074b99867ea439db4",
+      "duration": 1328,
+      "lines": [
+        [
+          1278,
+          "500 orders shipped"
+        ]
+      ]
+    },
+    "cache": {
+      "source": "b1b42be61d981f282cdd4e6218b7f1bf05d18ebee9454f455d9113259bca7d41",
+      "duration": 299,
+      "lines": [
+        [
+          282,
+          "Release 3.21.6"
+        ],
+        [
+          283,
+          "Cached 3.21.6"
+        ]
+      ]
+    },
+    "cache_async": {
+      "source": "25acdde9684152e68a43464bec7ebb5d5f31d66477baf1b42b6096f5050cc8d1",
+      "duration": 285,
+      "lines": [
+        [
+          268,
+          "Release 3.21.6"
+        ],
+        [
+          270,
+          "Cached 3.21.6"
+        ]
+      ]
+    },
+    "certificate": {
+      "source": "448e4fb15f087455bfe0deff4f100371294db9ae6ab4d21e24e750c4e9da2517",
+      "duration": 313,
+      "lines": [
+        [
+          297,
+          "https://www.cloudflare.com/robots.txt"
+        ],
+        [
+          297,
+          "Subject ((('commonName', 'www.cloudflare.com'),),)"
+        ],
+        [
+          297,
+          "Expires Feb 13 10:17:38 2027 GMT"
+        ]
+      ]
+    },
+    "certificate_async": {
+      "source": "95b00e653f5e033990b4f45fbed1d3b74ca30b79a5335d70d72f7824bb5b8b19",
+      "duration": 296,
+      "lines": [
+        [
+          280,
+          "https://www.cloudflare.com/robots.txt"
+        ],
+        [
+          280,
+          "Subject ((('commonName', 'www.cloudflare.com'),),)"
+        ],
+        [
+          280,
+          "Expires Feb 13 10:17:38 2027 GMT"
+        ]
+      ]
+    },
+    "chat": {
+      "source": "414167e55f1f8ffa1a0d9ca0d63e08523ff545730577b08c558cd45f3aa2fbc8",
+      "duration": 224,
+      "lines": [
+        [
+          198,
+          "Hello world!"
+        ]
+      ]
+    },
+    "chat_async": {
+      "source": "604bebceda6f8ff10df3f983a4530cee83d11e567b34f92203afbe2edecdcda1",
+      "duration": 190,
+      "lines": [
+        [
+          161,
+          "Hello world!"
+        ]
+      ]
+    },
+    "compare": {
+      "source": "d01cad4c2a5e7e6c8518db47cb172fbe4af7672766375ff0c3ab076cf51907b1",
+      "duration": 7359,
+      "lines": [
+        [
+          3663,
+          "Sequential 3.57 seconds"
+        ],
+        [
+          4879,
+          "Threads 1.22 seconds"
+        ],
+        [
+          6111,
+          "Asyncio 1.23 seconds"
+        ],
+        [
+          7324,
+          "Multiplexed 1.21 seconds"
+        ]
+      ]
+    },
+    "diagnose": {
+      "source": "24a2d78d8a01def329c5492ff9638d6e86b2d074ab52d2afde17adecef7f4ed0",
+      "duration": 589,
+      "lines": [
+        [
+          444,
+          "Request 1"
+        ],
+        [
+          444,
+          "  DNS 0:00:00.002736"
+        ],
+        [
+          444,
+          "  TCP 0:00:00.008408"
+        ],
+        [
+          444,
+          "  TLS 0:00:00.046234"
+        ],
+        [
+          444,
+          "  Response 0:00:00.334038"
+        ],
+        [
+          571,
+          "Request 2"
+        ],
+        [
+          571,
+          "  DNS 0:00:00"
+        ],
+        [
+          571,
+          "  TCP 0:00:00"
+        ],
+        [
+          571,
+          "  TLS 0:00:00"
+        ],
+        [
+          571,
+          "  Response 0:00:00.127480"
+        ]
+      ]
+    },
+    "diagnose_async": {
+      "source": "71280f7a5edc185c2bb7c287ba69d84ceaaa021d881ff72fd2eb483d8b810d17",
+      "duration": 540,
+      "lines": [
+        [
+          401,
+          "Request 1"
+        ],
+        [
+          401,
+          "  DNS 0:00:00.002297"
+        ],
+        [
+          401,
+          "  TCP 0:00:00.009198"
+        ],
+        [
+          401,
+          "  TLS 0:00:00.038867"
+        ],
+        [
+          401,
+          "  Response 0:00:00.311411"
+        ],
+        [
+          522,
+          "Request 2"
+        ],
+        [
+          522,
+          "  DNS 0:00:00"
+        ],
+        [
+          522,
+          "  TCP 0:00:00"
+        ],
+        [
+          522,
+          "  TLS 0:00:00"
+        ],
+        [
+          522,
+          "  Response 0:00:00.120787"
+        ]
+      ]
+    },
+    "dns-routing": {
+      "source": "03e0c715a7de276ad765e2081efaf77b2d2c3a6bbbf3194b78ebfd7c23afce46",
+      "duration": 678,
+      "lines": [
+        [
+          541,
+          "200 https://httpbingo.org/get"
+        ],
+        [
+          660,
+          "200 https://www.cloudflare.com/robots.txt"
+        ]
+      ]
+    },
+    "dns-routing_async": {
+      "source": "82a2b961c39a4d8a0c6648822522eaebe88548f010e8725815412a61ff6d4d73",
+      "duration": 608,
+      "lines": [
+        [
+          589,
+          "200 https://httpbingo.org/get"
+        ],
+        [
+          589,
+          "200 https://www.cloudflare.com/robots.txt"
+        ]
+      ]
+    },
+    "download": {
+      "source": "dfa5737560966f5937564ca09f18da097ba773c9eef12f05d0e5cd0622d42ef1",
+      "duration": 442,
+      "lines": [
+        [
+          402,
+          ""
+        ],
+        [
+          417,
+          "  0%|          | 0.00/234k [00:00<?, ?B/s]"
+        ],
+        [
+          417,
+          "100%|\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588| 234k/234k [00:00<00:00, 15.5MB/s]"
+        ],
+        [
+          418,
+          "Saved niquests-3.21.6-py3-none-any.whl"
+        ]
+      ]
+    },
+    "download_async": {
+      "source": "0b3885a022df9ec0d38d5f65bd7bc052a58e2628e61b5f1da13d26ec944a1ff0",
+      "duration": 395,
+      "lines": [
+        [
+          354,
+          ""
+        ],
+        [
+          374,
+          "  0%|          | 0.00/234k [00:00<?, ?B/s]"
+        ],
+        [
+          374,
+          "100%|\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588| 234k/234k [00:00<00:00, 11.8MB/s]"
+        ],
+        [
+          375,
+          "Saved niquests-3.21.6-py3-none-any.whl"
+        ]
+      ]
+    },
+    "fastapi-dependency": {
+      "source": "14ba5406350732d6b50464554071d3ab9a94429becaf90081eb32b1379cdf9bb",
+      "duration": 441,
+      "lines": [
+        [
+          362,
+          "niquests 3.21.6"
+        ],
+        [
+          407,
+          "charset-normalizer 3.5.3"
+        ]
+      ]
+    },
+    "fastapi-test": {
+      "source": "5f5e61aeb1675897ed4537c3e80ca76f2f06d7e3fa54ad5f6e79bdf41478d67e",
+      "duration": 239,
+      "lines": [
+        [
+          207,
+          "Flask 201 422"
+        ],
+        [
+          208,
+          "FastAPI 201 422"
+        ]
+      ]
+    },
+    "fastapi-test_async": {
+      "source": "8d5c7f80a1611eb46e9cdaaa7bc9e73c967115b8153a58005bb5a1dcb1f84254",
+      "duration": 204,
+      "lines": [
+        [
+          175,
+          "201 422"
+        ]
+      ]
+    },
+    "http3-check": {
+      "source": "63b4c97267cc87c3947e92a7ae8fdb22e9821c69d669ff4e6a0be65334caa03e",
+      "duration": 345,
+      "lines": [
+        [
+          272,
+          "Request 1 HTTP/2.0"
+        ],
+        [
+          272,
+          "Alt-Svc h3=\":443\"; ma=86400"
+        ],
+        [
+          329,
+          "Request 2 HTTP/3.0"
+        ],
+        [
+          329,
+          "Alt-Svc h3=\":443\"; ma=86400"
+        ],
+        [
+          329,
+          "Connected over HTTP/3"
+        ]
+      ]
+    },
+    "http3-check_async": {
+      "source": "25f9265c0a2f544631752d600d6fff50badf406fbcf13dc162398b8313bf32ce",
+      "duration": 407,
+      "lines": [
+        [
+          324,
+          "Request 1 HTTP/2.0"
+        ],
+        [
+          324,
+          "Alt-Svc h3=\":443\"; ma=86400"
+        ],
+        [
+          390,
+          "Request 2 HTTP/3.0"
+        ],
+        [
+          390,
+          "Alt-Svc h3=\":443\"; ma=86400"
+        ],
+        [
+          390,
+          "Connected over HTTP/3"
+        ]
+      ]
+    },
+    "login": {
+      "source": "7fc18dabe033c9c95b335dfe865efb578da46f1fb6ad2f4d5a094526ae0e947e",
+      "duration": 268,
+      "lines": [
+        [
+          235,
+          "Guest"
+        ],
+        [
+          236,
+          "Ada"
+        ]
+      ]
+    },
+    "login_async": {
+      "source": "6388983d4bbecbc18c1edd878dda6633fc6f94b78335f7c2ad9d735d8990273d",
+      "duration": 201,
+      "lines": [
+        [
+          173,
+          "Guest"
+        ],
+        [
+          174,
+          "Ada"
+        ]
+      ]
+    },
+    "multiplex": {
+      "source": "aefe4c96204dbb4e6eb2abb0267bf05a7bd99fd7dfb48854b6b77081d47eb72d",
+      "duration": 452,
+      "lines": [
+        [
+          406,
+          "niquests 3.21.6"
+        ],
+        [
+          407,
+          "urllib3-future 2.25.912"
+        ],
+        [
+          418,
+          "qh3 2.1.2"
+        ],
+        [
+          420,
+          "wassima 2.1.5"
+        ],
+        [
+          428,
+          "charset-normalizer 3.5.3"
+        ],
+        [
+          428,
+          "h11 0.16.0"
+        ],
+        [
+          430,
+          "jh2 5.0.15"
+        ],
+        [
+          430,
+          "wsproto 1.3.2"
+        ],
+        [
+          431,
+          "idna 3.22"
+        ],
+        [
+          431,
+          "certifi 2026.11.20"
+        ],
+        [
+          431,
+          "packaging 26.4"
+        ],
+        [
+          431,
+          "build 1.6.1"
+        ],
+        [
+          432,
+          "wheel 0.48.0"
+        ],
+        [
+          432,
+          "tomli 2.5.0"
+        ],
+        [
+          432,
+          "tomli-w 1.2.0"
+        ],
+        [
+          433,
+          "httpx 0.29.0"
+        ],
+        [
+          433,
+          "httpcore 1.0.9"
+        ],
+        [
+          433,
+          "sniffio 1.3.1"
+        ],
+        [
+          433,
+          "anyio 4.16.0"
+        ],
+        [
+          434,
+          "requests 2.34.2"
+        ]
+      ]
+    },
+    "parallel-downloads": {
+      "source": "becaa051b1e7e8b1fc70bf386f071b461a47f3dbe493e40ff5501a10ed63ff32",
+      "duration": 335,
+      "lines": [
+        [
+          281,
+          "niquests.json 156070 bytes"
+        ],
+        [
+          295,
+          "wassima.json 868581 bytes"
+        ],
+        [
+          317,
+          "qh3.json 4515862 bytes"
+        ]
+      ]
+    },
+    "pytest-client": {
+      "source": "cab2ec2eabfbaa63435db6afbc325f246bb5122d9c4a34f65a407281f1ee4fb7",
+      "duration": 516,
+      "lines": [
+        [
+          444,
+          "..                                                                       [100%]"
+        ],
+        [
+          444,
+          "2 passed in 0.09s"
+        ]
+      ]
+    },
+    "request-log": {
+      "source": "5747e0dfa63f2468ffc64de2d246a48cea1105dc75195b91c8704c718a7370c2",
+      "duration": 566,
+      "lines": [
+        [
+          281,
+          "Sending GET httpbingo.org"
+        ],
+        [
+          410,
+          "Received 200 0:00:00.330359"
+        ],
+        [
+          410,
+          "Sending GET httpbingo.org"
+        ],
+        [
+          534,
+          "Received 404 0:00:00.124478"
+        ]
+      ]
+    },
+    "request-log_async": {
+      "source": "b7a71ae5786a9c88c6e69c1374e9355f5b4cda8c0a38895ec7a773f044bdc933",
+      "duration": 561,
+      "lines": [
+        [
+          280,
+          "Sending GET httpbingo.org"
+        ],
+        [
+          406,
+          "Received 200 0:00:00.319005"
+        ],
+        [
+          407,
+          "Sending GET httpbingo.org"
+        ],
+        [
+          525,
+          "Received 404 0:00:00.118429"
+        ]
+      ]
+    },
+    "resume": {
+      "source": "86d32bad7891294fece83e475d6b0a6f696e80c4f8bf2951c1a15d5ef65794dc",
+      "duration": 495,
+      "lines": [
+        [
+          441,
+          "Paused at 1024"
+        ],
+        [
+          475,
+          "Complete 233951 bytes"
+        ]
+      ]
+    },
+    "retries": {
+      "source": "29974837799cf05e135eb9cb7039cb0a9a3813c936a0c880dbbb430e2a2d93a3",
+      "duration": 1723,
+      "lines": [
+        [
+          1168,
+          "tea 12"
+        ],
+        [
+          1169,
+          "coffee 8"
+        ],
+        [
+          1674,
+          "milk 5"
+        ],
+        [
+          1674,
+          "4 attempts"
+        ]
+      ]
+    },
+    "retries_async": {
+      "source": "1616ee3551c34f310a2cfc1f15b127574283edc9774c7f5ecb8fa0878f8330e2",
+      "duration": 1697,
+      "lines": [
+        [
+          1164,
+          "tea 12"
+        ],
+        [
+          1165,
+          "coffee 8"
+        ],
+        [
+          1666,
+          "milk 5"
+        ],
+        [
+          1666,
+          "4 attempts"
+        ]
+      ]
+    },
+    "tls-backends": {
+      "source": "62cdfab94119199da2c440ac239255c428813b945bfe0cee085d8ed15b0c37c7",
+      "duration": 130,
+      "lines": [
+        [
+          116,
+          "ssl HTTP/1.1 TLSv1_3 200"
+        ],
+        [
+          116,
+          "rtls HTTP/1.1 TLSv1_3 200"
+        ],
+        [
+          116,
+          "utls HTTP/1.1 TLSv1_3 200"
+        ]
+      ]
+    },
+    "upload": {
+      "source": "580b0e5c3bed81fd301a663fa3bb3ef10075a7e598b726ca3b703b66ab4f3136",
+      "duration": 431,
+      "lines": [
+        [
+          90,
+          ""
+        ],
+        [
+          281,
+          "  0%|          | 0.00/6.90k [00:00<?, ?B/s]"
+        ],
+        [
+          406,
+          "100%|\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588| 6.90k/6.90k [00:00<00:00, 36.1kB/s]"
+        ],
+        [
+          406,
+          "100%|\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588| 6.90k/6.90k [00:00<00:00, 21.8kB/s]"
+        ],
+        [
+          406,
+          "HTTP 200 for 1000 orders"
+        ]
+      ]
+    },
+    "upload_async": {
+      "source": "e53b59caaa629bd1c1dd6f75be717f9382c5bfd40c5b7aea18ed6a09698a7a69",
+      "duration": 424,
+      "lines": [
+        [
+          84,
+          ""
+        ],
+        [
+          271,
+          "  0%|          | 0.00/6.90k [00:00<?, ?B/s]"
+        ],
+        [
+          399,
+          "100%|\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588| 6.90k/6.90k [00:00<00:00, 37.1kB/s]"
+        ],
+        [
+          399,
+          "100%|\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588| 6.90k/6.90k [00:00<00:00, 22.0kB/s]"
+        ],
+        [
+          399,
+          "HTTP 200 for 1000 orders"
+        ]
+      ]
+    },
+    "httpx-client": {
+      "source": "e40172d4788730451e896337f60dfb13cc96a024bb0e0a3829d4c1adb2756416",
+      "duration": 415,
+      "lines": [
+        [
+          261,
+          "200 https://httpbingo.org/get?lang=en"
+        ],
+        [
+          386,
+          "200 https://httpbingo.org/anything?lang=en"
+        ]
+      ]
+    },
+    "httpx-follow": {
+      "source": "b13d408125525eb99d3e059191542f9f7e6898bb69091571492a8725999346f5",
+      "duration": 474,
+      "lines": [
+        [
+          208,
+          "302 /get"
+        ],
+        [
+          454,
+          "200 https://httpbingo.org/get"
+        ]
+      ]
+    },
+    "niquests-redirects": {
+      "source": "46ba8ef2a62070f62cd895df16c1d7b996f4ba9ec6d2d9b9eae405d0a1c0d3de",
+      "duration": 756,
+      "lines": [
+        [
+          451,
+          "302 /get"
+        ],
+        [
+          707,
+          "200 https://httpbingo.org/get"
+        ]
+      ]
+    },
+    "httpx-limit": {
+      "source": "edfc097e6b7a1c6b482de5684aef899558f008343ccad1246d10e83d2fa324af",
+      "duration": 214,
+      "lines": [
+        [
+          203,
+          "Redirect blocked"
+        ]
+      ]
+    },
+    "redirect-limit": {
+      "source": "bd72a195e34f6f71675b90aee39ff96ce51ea5b52278ded0b5de7e3b1d0f019a",
+      "duration": 435,
+      "lines": [
+        [
+          413,
+          "Redirect blocked"
+        ]
+      ]
+    },
+    "httpx-next": {
+      "source": "27f586e4261d8be8f7a110d1f8f729201d42cf305c267dad7c24cafca97452a7",
+      "duration": 223,
+      "lines": [
+        [
+          211,
+          "GET https://httpbingo.org/get"
+        ]
+      ]
+    },
+    "next-request": {
+      "source": "5d0a84800fbd1610845c3aef1f4038b9c106f6fbe0cc640fa8b3ea14de24c991",
+      "duration": 437,
+      "lines": [
+        [
+          418,
+          "GET https://httpbingo.org/get"
+        ]
+      ]
+    },
+    "httpx-body": {
+      "source": "653400b9a47ae258d5f44aa12fc2d4845083524bc4d086a6d443ef6596935827",
+      "duration": 357,
+      "lines": [
+        [
+          329,
+          "raw bytes"
+        ],
+        [
+          329,
+          "{'field': ['value']}"
+        ]
+      ]
+    },
+    "httpx-jar": {
+      "source": "4f34f999a0b7486d498d777dbe867f63206e1b7a77d3a28d636c127698a35c8f",
+      "duration": 592,
+      "lines": [
+        [
+          463,
+          "{'cookies': {'language': 'en', 'theme': 'dark'}}"
+        ],
+        [
+          582,
+          "{'cookies': {'theme': 'dark'}}"
+        ]
+      ]
+    },
+    "niquests-cookies": {
+      "source": "0859259d539f8677ce116ef8ea60d54f772fecc6a2b6c0260f4d671035515fa9",
+      "duration": 560,
+      "lines": [
+        [
+          401,
+          "{'cookies': {'language': 'en', 'theme': 'dark'}}"
+        ],
+        [
+          529,
+          "{'cookies': {'theme': 'dark'}}"
+        ]
+      ]
+    },
+    "httpx-status": {
+      "source": "c0f09e95dc8ce6f5a7f327b968413bf4d6e441a6202e9d1a02339bb5227329f6",
+      "duration": 227,
+      "lines": [
+        [
+          212,
+          "Resource not found"
+        ]
+      ]
+    },
+    "httpx-stream": {
+      "source": "27cd9759cb114138b97c43eb8097c9143e6fd1d2679d564dcbaa769d0656b045",
+      "duration": 216,
+      "lines": [
+        [
+          207,
+          "4096"
+        ]
+      ]
+    },
+    "httpx-timeout": {
+      "source": "aca94a61c1e4ff07906b47b5ab3944f9ca7061e6b529928f818dca37b6fb8e1c",
+      "duration": 225,
+      "lines": [
+        [
+          214,
+          "200"
+        ]
+      ]
+    },
+    "request-timeout": {
+      "source": "0b54a0e36214c03b6259cceef55b389553d1be25ab617c694ba890b1855450ed",
+      "duration": 429,
+      "lines": [
+        [
+          405,
+          "200"
+        ]
+      ]
+    },
+    "httpx-delete": {
+      "source": "f47732dd157b8aa196ba1d22635eb6960d150d784edaae6d6580f294e405f9eb",
+      "duration": 222,
+      "lines": [
+        [
+          207,
+          "DELETE item=42"
+        ]
+      ]
+    },
+    "httpx-prepare": {
+      "source": "24f4c14b2d54d430062f02e9594369e8dbe885c257f4053f31e8e399ceb48c7c",
+      "duration": 70,
+      "lines": [
+        [
+          61,
+          "GET https://httpbingo.org/get?lang=en"
+        ]
+      ]
+    },
+    "httpx-http1": {
+      "source": "37a1bb37b9afb4d2e15414fe3282acc57ae165b610707f2117e107dc9d19b9b4",
+      "duration": 208,
+      "lines": [
+        [
+          197,
+          "HTTP/1.1"
+        ]
+      ]
+    },
+    "http1": {
+      "source": "009c45bd71a4215837fba5022cec8da22945b41185852a21d25404da87d45f4e",
+      "duration": 421,
+      "lines": [
+        [
+          405,
+          "11"
+        ]
+      ]
+    },
+    "httpx-async": {
+      "source": "e31a115b7d8c4dcf1cc864bc65c3498103c049f5404d5f64079ddeba0310068e",
+      "duration": 248,
+      "lines": [
+        [
+          236,
+          "200"
+        ]
+      ]
+    },
+    "httpx-query": {
+      "source": "7d030c8af0e3231ef47b644474970dc6b6fc12ed1f2bfc985322db69ae2253f9",
+      "duration": 212,
+      "lines": [
+        [
+          202,
+          "https://httpbingo.org/get?a=1&a=2&b="
+        ]
+      ]
+    },
+    "httpx-hooks": {
+      "source": "1f61fcf0f6a273621b31f614490b9d0819e66bb4a25a8c71839099f6b0467fda",
+      "duration": 216,
+      "lines": [
+        [
+          207,
+          "URL: https://httpbingo.org/get"
+        ]
+      ]
+    },
+    "httpx-wsgi": {
+      "source": "0323a1e56ee9bd34e5103c17469dfb9f516123b6cf267c2d7838d555eac958ee",
+      "duration": 106,
+      "lines": [
+        [
+          93,
+          "200 Hello World!"
+        ]
+      ]
+    },
+    "niquests-wsgi": {
+      "source": "7341d0639bc3e3478649bdb0fc0f0fc2078b2c4f47de9ecfd2b8afb04bd5bf72",
+      "duration": 133,
+      "lines": [
+        [
+          113,
+          "200 Hello World!"
+        ]
+      ]
+    },
+    "httpx-asgi-transport": {
+      "source": "aedab957b8b2f4d73944803abd338279bd5ed1c03f41295cfac3c7e213d8a52a",
+      "duration": 166,
+      "lines": [
+        [
+          149,
+          "200 {'message': 'Hello World!'}"
+        ]
+      ]
+    },
+    "niquests-asgi": {
+      "source": "5a3c9279f0ebc24a39f12e7e54ec82a32a293c4798586611d7696cd41b4b322e",
+      "duration": 167,
+      "lines": [
+        [
+          145,
+          "200 {'message': 'Hello World!'}"
+        ]
+      ]
+    },
+    "aiohttp-json": {
+      "source": "9d5c199a9b638640706d21d0dc385eed9d13e3febab25e5b0a4d68dbf0ca1291",
+      "duration": 685,
+      "lines": [
+        [
+          664,
+          "200 {'page': ['1']}"
+        ]
+      ]
+    },
+    "aiohttp-stream": {
+      "source": "5d9cc9d3a1d7f2731f8b997849a559a27f041689dc62e4e0da44d23d76f4e62a",
+      "duration": 287,
+      "lines": [
+        [
+          271,
+          "16384"
+        ]
+      ]
+    },
+    "requests-client": {
+      "source": "dd877b12e3a72124e71e643c3b934516fb49d023f541bb7192c78f3ff29d790e",
+      "duration": 273,
+      "lines": [
+        [
+          258,
+          "https://httpbingo.org/get"
+        ]
+      ]
+    },
+    "requests-retry": {
+      "source": "85b989e98e31a49afc250f906b5294e8ef27fc2eb649d8e2e6bbc3db2bd24281",
+      "duration": 273,
+      "lines": [
+        [
+          254,
+          "200"
+        ]
+      ]
+    },
+    "niquests-retry": {
+      "source": "00dd2af0df5563e980a0559c41945cba2cbe13dc499005ce075f0f58d2ef0f9c",
+      "duration": 439,
+      "lines": [
+        [
+          420,
+          "200"
+        ]
+      ]
+    },
+    "memory-cache": {
+      "source": "ffbbbcbfbb5c66c9d63907fc6c20b9c026d2f5790a82250269201cb7c23b253a",
+      "duration": 467,
+      "lines": [
+        [
+          446,
+          "True"
+        ]
+      ]
+    },
+    "memory-cache_async": {
+      "source": "1c43dbd2c45c89c0b1bfaa1b49c95170f492a4ee018e53b558ad9a09650afcd3",
+      "duration": 439,
+      "lines": [
+        [
+          412,
+          "True"
+        ]
+      ]
+    },
+    "cached-client": {
+      "source": "61f4324dc5ef677c0cd8c3448dd0ca38307c6df57e3c1b59c1e98265bbae378a",
+      "duration": 450,
+      "lines": [
+        [
+          431,
+          "200"
+        ]
+      ]
+    },
+    "cached-client_async": {
+      "source": "f09d104c3b4ef82ddc719ef53c5c9d989e42a8c487fd01fa8506f66950088fc3",
+      "duration": 117,
+      "lines": [
+        [
+          99,
+          "200"
+        ]
+      ]
+    },
+    "refresh-cache": {
+      "source": "6a18d56f9d3515cc9dde47df1b70ac05224717a5c123265d188d734a9645e488",
+      "duration": 585,
+      "lines": [
+        [
+          561,
+          "New response True"
+        ],
+        [
+          561,
+          "Cache updated True"
+        ]
+      ]
+    },
+    "bypass-cache": {
+      "source": "5354eb978885f0187b8f900e630f26f81dcf392b471a42c2383c6169a081c07b",
+      "duration": 565,
+      "lines": [
+        [
+          547,
+          "Bypassed cache True"
+        ],
+        [
+          547,
+          "Original entry True"
+        ]
+      ]
+    },
+    "requests-cache": {
+      "source": "43b9baa6758da10d428e80b2bc1171afd8809bb69c6d29992a02a6f4ad8a19c8",
+      "duration": 500,
+      "lines": [
+        [
+          470,
+          "200 False"
+        ],
+        [
+          471,
+          "200 True"
+        ]
+      ]
+    },
+    "cassette": {
+      "source": "8797e7c4a750ec7e910692cd3242c5b7e2299fbb51938733277ec317e20b629a",
+      "duration": 438,
+      "lines": [
+        [
+          402,
+          "Recorded 1"
+        ],
+        [
+          404,
+          "Replayed 1 True"
+        ]
+      ]
+    },
+    "test_client": {
+      "source": "854b5c321110d0b4a722eabbd76f98d643128a6237de10adbb7eba8d4b009e90",
+      "duration": 226,
+      "lines": [
+        [
+          190,
+          ".                                                                        [100%]"
+        ],
+        [
+          190,
+          "1 passed in 0.01s"
+        ]
+      ],
+      "options": [
+        "-m",
+        "pytest",
+        "-q"
+      ]
+    },
+    "mock-route": {
+      "source": "0544022a770dc6ba07650b8d277cad62a859d6156c13a1e5bd66ef9437bdb438",
+      "duration": 113,
+      "lines": [
+        [
+          98,
+          "200"
+        ]
+      ]
+    },
+    "tracing": {
+      "source": "1cb5b713a118ac2ffdac5304efab97fb0565fdf118bc40b9ce447b86bb06dae0",
+      "duration": 483,
+      "lines": [
+        [
+          460,
+          "{"
+        ],
+        [
+          460,
+          "    \"name\": \"GET\","
+        ],
+        [
+          460,
+          "    \"context\": {"
+        ],
+        [
+          460,
+          "        \"trace_id\": \"0x6ecde07afd0c1100e428ac2736a2f69b\","
+        ],
+        [
+          460,
+          "        \"span_id\": \"0x741677d145aacd75\","
+        ],
+        [
+          460,
+          "        \"trace_state\": \"[]\""
+        ],
+        [
+          460,
+          "    },"
+        ],
+        [
+          460,
+          "    \"kind\": \"SpanKind.CLIENT\","
+        ],
+        [
+          460,
+          "    \"parent_id\": null,"
+        ],
+        [
+          460,
+          "    \"start_time\": \"2026-12-22T09:17:07.460202Z\","
+        ],
+        [
+          460,
+          "    \"end_time\": \"2026-12-22T09:17:07.800340Z\","
+        ],
+        [
+          460,
+          "    \"status\": {"
+        ],
+        [
+          460,
+          "        \"status_code\": \"UNSET\""
+        ],
+        [
+          460,
+          "    },"
+        ],
+        [
+          460,
+          "    \"attributes\": {"
+        ],
+        [
+          460,
+          "        \"http.method\": \"GET\","
+        ],
+        [
+          460,
+          "        \"http.url\": \"https://httpbingo.org/get\","
+        ],
+        [
+          460,
+          "        \"user_agent.original\": \"niquests/3.21.6\","
+        ],
+        [
+          460,
+          "        \"http.status_code\": 200,"
+        ],
+        [
+          460,
+          "        \"net.peer.ip\": \"2a09:8280:1:7fcb:9efa:a365:aa2a:d036\","
+        ],
+        [
+          460,
+          "        \"tls.protocol.version\": \"1.3\","
+        ],
+        [
+          460,
+          "        \"tls.cipher\": \"TLS_AES_128_GCM_SHA256\","
+        ],
+        [
+          460,
+          "        \"tls.revocation.verified\": true"
+        ],
+        [
+          460,
+          "    },"
+        ],
+        [
+          460,
+          "    \"events\": [],"
+        ],
+        [
+          460,
+          "    \"links\": [],"
+        ],
+        [
+          460,
+          "    \"resource\": {"
+        ],
+        [
+          460,
+          "        \"attributes\": {"
+        ],
+        [
+          460,
+          "            \"telemetry.sdk.language\": \"python\","
+        ],
+        [
+          460,
+          "            \"telemetry.sdk.name\": \"opentelemetry\","
+        ],
+        [
+          460,
+          "            \"telemetry.sdk.version\": \"1.46.2\","
+        ],
+        [
+          460,
+          "            \"service.instance.id\": \"dc432896-89ea-4101-8bb4-e8cd0e6b4917\","
+        ],
+        [
+          460,
+          "            \"service.name\": \"unknown_service:python\""
+        ],
+        [
+          460,
+          "        },"
+        ],
+        [
+          460,
+          "        \"schema_url\": \"\""
+        ],
+        [
+          460,
+          "    }"
+        ],
+        [
+          460,
+          "}"
+        ],
+        [
+          461,
+          "200"
+        ]
+      ]
+    },
+    "tracing_async": {
+      "source": "a30fc4d189a17735be0a6b1cebbf8e069c71e7147cffcca0d482be92508b22a6",
+      "duration": 460,
+      "lines": [
+        [
+          437,
+          "{"
+        ],
+        [
+          437,
+          "    \"name\": \"GET\","
+        ],
+        [
+          437,
+          "    \"context\": {"
+        ],
+        [
+          437,
+          "        \"trace_id\": \"0xcd5ef795b782be0305cd22f5fd35e2c8\","
+        ],
+        [
+          437,
+          "        \"span_id\": \"0x7b3e8a9e344e5239\","
+        ],
+        [
+          437,
+          "        \"trace_state\": \"[]\""
+        ],
+        [
+          437,
+          "    },"
+        ],
+        [
+          437,
+          "    \"kind\": \"SpanKind.CLIENT\","
+        ],
+        [
+          437,
+          "    \"parent_id\": null,"
+        ],
+        [
+          437,
+          "    \"start_time\": \"2026-12-22T09:17:07.940833Z\","
+        ],
+        [
+          437,
+          "    \"end_time\": \"2026-12-22T09:17:08.262435Z\","
+        ],
+        [
+          437,
+          "    \"status\": {"
+        ],
+        [
+          437,
+          "        \"status_code\": \"UNSET\""
+        ],
+        [
+          437,
+          "    },"
+        ],
+        [
+          437,
+          "    \"attributes\": {"
+        ],
+        [
+          437,
+          "        \"http.method\": \"GET\","
+        ],
+        [
+          437,
+          "        \"http.url\": \"https://httpbingo.org/get\","
+        ],
+        [
+          437,
+          "        \"user_agent.original\": \"niquests/3.21.6\","
+        ],
+        [
+          437,
+          "        \"http.status_code\": 200,"
+        ],
+        [
+          437,
+          "        \"net.peer.ip\": \"2a09:8280:1:7fcb:9efa:a365:aa2a:d036\","
+        ],
+        [
+          437,
+          "        \"tls.protocol.version\": \"1.3\","
+        ],
+        [
+          437,
+          "        \"tls.cipher\": \"TLS_AES_128_GCM_SHA256\","
+        ],
+        [
+          437,
+          "        \"tls.revocation.verified\": true"
+        ],
+        [
+          437,
+          "    },"
+        ],
+        [
+          437,
+          "    \"events\": [],"
+        ],
+        [
+          437,
+          "    \"links\": [],"
+        ],
+        [
+          437,
+          "    \"resource\": {"
+        ],
+        [
+          437,
+          "        \"attributes\": {"
+        ],
+        [
+          437,
+          "            \"telemetry.sdk.language\": \"python\","
+        ],
+        [
+          437,
+          "            \"telemetry.sdk.name\": \"opentelemetry\","
+        ],
+        [
+          437,
+          "            \"telemetry.sdk.version\": \"1.46.2\","
+        ],
+        [
+          437,
+          "            \"service.instance.id\": \"26687434-d5c0-4499-a73f-34b9786dd659\","
+        ],
+        [
+          437,
+          "            \"service.name\": \"unknown_service:python\""
+        ],
+        [
+          437,
+          "        },"
+        ],
+        [
+          437,
+          "        \"schema_url\": \"\""
+        ],
+        [
+          437,
+          "    }"
+        ],
+        [
+          437,
+          "}"
+        ],
+        [
+          437,
+          "200"
+        ]
+      ]
+    },
+    "mount": {
+      "source": "c1dde98f6c0f37e625d743fc140bc7a140bb6a462700ae0cb978e5f6d784176c",
+      "duration": 423,
+      "lines": [
+        [
+          409,
+          "200"
+        ]
+      ]
+    },
+    "mount_async": {
+      "source": "8ecce2d8d235f26d54827ce44b8ea3e85e48e347997c015785d77e19a6dcff3b",
+      "duration": 453,
+      "lines": [
+        [
+          427,
+          "200"
+        ]
+      ]
+    },
+    "tls-versions": {
+      "source": "317c7719418d81a98deb0ef453374e2967fbcbf491c9eacc3bb3afcb0a8e2a4e",
+      "duration": 424,
+      "lines": [
+        [
+          406,
+          "TLSv1_3"
+        ]
+      ]
+    },
+    "retry-policy": {
+      "source": "8c19b1bceaa430f2fbf4748f58d3babd1b0acf3f326e66caf53e428ba6e443e5",
+      "duration": 436,
+      "lines": [
+        [
+          420,
+          "200"
+        ]
+      ]
+    },
+    "digest-adapter": {
+      "source": "d9990a78eec24d89e7eafb76eeb6eef47d39af89ec498c23259fff5ddc88fc94",
+      "duration": 665,
+      "lines": [
+        [
+          513,
+          "Quantity 1: sha-256=:GehOyu9fP3T7/bRFskHxEQ2vZeLTv/LaW/vBW9ch2Pw=:"
+        ],
+        [
+          638,
+          "Quantity 2: sha-256=:Hcxn8AndDajWNlKBCswHYp+NSwop3DWCFBLPmcGSZRQ=:"
+        ]
+      ]
+    },
+    "digest-adapter_async": {
+      "source": "22f81f4c67d5d88191f0e3c4a70fe475bffba9abb2e672c56accb6f26b845d8a",
+      "duration": 568,
+      "lines": [
+        [
+          417,
+          "Quantity 1: sha-256=:GehOyu9fP3T7/bRFskHxEQ2vZeLTv/LaW/vBW9ch2Pw=:"
+        ],
+        [
+          537,
+          "Quantity 2: sha-256=:Hcxn8AndDajWNlKBCswHYp+NSwop3DWCFBLPmcGSZRQ=:"
+        ]
+      ]
+    },
+    "asset-adapter": {
+      "source": "a88c8a1285dd2bc9312d13698b9723296dbb89ee32fc0d251fff25b1fce5c4ac",
+      "duration": 96,
+      "lines": [
+        [
+          84,
+          "Welcome back!"
+        ],
+        [
+          84,
+          "Missing asset: 404"
+        ]
+      ]
+    },
+    "asset-adapter_async": {
+      "source": "c6cf4d40fd525aba0f0083ea039c9edc2318fc1d53abf27691f11dbea8768946",
+      "duration": 96,
+      "lines": [
+        [
+          83,
+          "Welcome back!"
+        ],
+        [
+          83,
+          "Missing asset: 404"
+        ]
+      ]
+    },
+    "gather-streams": {
+      "source": "122770e7a90697eac25705702df735c70a5eb9b974be140f74bed4728fe860ad",
+      "duration": 443,
+      "lines": [
+        [
+          296,
+          "Pending [True, True]"
+        ],
+        [
+          424,
+          "200 64 bytes"
+        ],
+        [
+          424,
+          "200 128 bytes"
+        ]
+      ]
+    },
+    "engines": {
+      "source": "a0952c14a2515dc9f55095b374f72f60574bec322a00cc72a06f24ed5f02e687",
+      "duration": 456,
+      "lines": [
+        [
+          382,
+          "utls HTTP/2.0"
+        ],
+        [
+          434,
+          "rtls HTTP/2.0"
+        ]
+      ]
+    },
+    "configure-rustls": {
+      "source": "19efe35eea836609a94817110e06727c0dab61dd80dadecf4fed4dcdcfedad11",
+      "duration": 660,
+      "lines": [
+        [
+          418,
+          "TLSv1_3"
+        ],
+        [
+          637,
+          "200"
+        ]
+      ]
+    },
+    "configure-rustls_async": {
+      "source": "4357c9c52516bb37725d78b040d836c91b5d98d0065a0d74f3ee537972702cf3",
+      "duration": 644,
+      "lines": [
+        [
+          417,
+          "TLSv1_3"
+        ],
+        [
+          624,
+          "200"
+        ]
+      ]
+    },
+    "backends": {
+      "source": "897a2539c1a8f2febed67f36db36de9616bcced4325265fb85d5497c71156965",
+      "duration": 424,
+      "lines": [
+        [
+          407,
+          "HTTP/2.0"
+        ],
+        [
+          407,
+          "Status 200"
+        ]
+      ]
+    },
+    "backends_async": {
+      "source": "c846de1dc18b02a9477bca36d406902098ebda94914742627a94c509fe1e4886",
+      "duration": 420,
+      "lines": [
+        [
+          402,
+          "HTTP/2.0"
+        ],
+        [
+          402,
+          "Status 200"
+        ]
+      ]
+    },
+    "msgspec": {
+      "source": "efa301dc18739ae351a22644dda76817e3245a850743e4b76de58732e3869a20",
+      "duration": 641,
+      "lines": [
+        [
+          414,
+          "{'active': True, 'name': 'Lina'}"
+        ],
+        [
+          621,
+          "{'active': True, 'name': 'Lina'}"
+        ]
+      ]
+    },
+    "msgspec_async": {
+      "source": "c7823962d905b233e68079e885a3198284be7f8535e8a891ca6877b474e1088f",
+      "duration": 649,
+      "lines": [
+        [
+          422,
+          "{'active': True, 'name': 'Lina'}"
+        ],
+        [
+          629,
+          "{'active': True, 'name': 'Lina'}"
+        ]
+      ]
+    },
+    "verify-server": {
+      "source": "0872accd519ecadc00c94e93860673d3e94c7dbf082c79f44de5aae4928db1db",
+      "duration": 421,
+      "lines": [
+        [
+          403,
+          "200 TLSv1_3"
+        ]
+      ]
+    },
+    "read-cookie": {
+      "source": "fb9993dda29ec42c86dfbde2684c912bf79592a1a2ca4143aaa5d637a5836834",
+      "duration": 440,
+      "lines": [
+        [
+          422,
+          "dark"
+        ]
+      ]
+    },
+    "send-cookies": {
+      "source": "d559b1cc45290cfe2de755deeac92ece91744ffdaebfe5c00968cb713e4e4069",
+      "duration": 444,
+      "lines": [
+        [
+          425,
+          "{'flavor': 'mint'}"
+        ]
+      ]
+    },
+    "cookie-paths": {
+      "source": "6e63978592ee1029af5a0b50c41d352667c0e0aeb8799a4e53a775c917f05139",
+      "duration": 423,
+      "lines": [
+        [
+          403,
+          "{'theme': 'dark'}"
+        ]
+      ]
+    },
+    "send-cookies_async": {
+      "source": "aa9125e504609f3c318c295e419ebc369aaf24e3d520c8d0e05084f104c04886",
+      "duration": 441,
+      "lines": [
+        [
+          423,
+          "{'flavor': 'mint'}"
+        ]
+      ]
+    },
+    "incoming-cookies": {
+      "source": "c1395ea0f2d9f2e87d900d85804c78d45d7a228603d3d893dc73442a385751f2",
+      "duration": 575,
+      "lines": [
+        [
+          556,
+          "{'outgoing': 'yes'}"
+        ]
+      ]
+    },
+    "incoming-cookies_async": {
+      "source": "7eea92940df80e0613320b14115edd869d403ac47ae15822bf632fb6060f82d2",
+      "duration": 564,
+      "lines": [
+        [
+          536,
+          "{'outgoing': 'yes'}"
+        ]
+      ]
+    },
+    "public-resolver": {
+      "source": "f677c920141272d0216e5a24b0bec97ffd961edb2ef77fccd7f4f349fbc8fe24",
+      "duration": 100,
+      "lines": [
+        [
+          88,
+          "Blocked localhost: Destination outside the public address policy"
+        ]
+      ]
+    },
+    "public-resolver_async": {
+      "source": "1d1fe089830371155bc47f1fd3ed4f9e1e61e0141a40fb568bd6f030bdd4365c",
+      "duration": 107,
+      "lines": [
+        [
+          94,
+          "Blocked localhost: Destination outside the public address policy"
+        ]
+      ]
+    },
+    "dns": {
+      "source": "43d0a830d8cf326056ba1842edf156b70cd6702fecba5e852cb04e4229f0913d",
+      "duration": 582,
+      "lines": [
+        [
+          188,
+          "Looking up httpbingo.org"
+        ],
+        [
+          565,
+          "DNS 0:00:00.087319"
+        ],
+        [
+          565,
+          "Status 200"
+        ]
+      ]
+    },
+    "dns_async": {
+      "source": "7d44f233db8ec280c5eb5be5872206adb793e409f932f2b1fab2dd9bef197310",
+      "duration": 553,
+      "lines": [
+        [
+          166,
+          "Looking up httpbingo.org"
+        ],
+        [
+          533,
+          "DNS 0:00:00.079702"
+        ],
+        [
+          533,
+          "Status 200"
+        ]
+      ]
+    },
+    "resolver-scopes": {
+      "source": "d35f40026f0cce57c62839fa76c4b99f7467855e6be9c37ebe2f3c22410f7b0d",
+      "duration": 870,
+      "lines": [
+        [
+          549,
+          "https://example.org/ 200"
+        ],
+        [
+          850,
+          "https://httpbingo.org/get 200"
+        ]
+      ]
+    },
+    "dns-list": {
+      "source": "f71f92f675f7fca97b58f36f8b60788f76c670d55997398f47c68602fb65ae83",
+      "duration": 539,
+      "lines": [
+        [
+          518,
+          "200"
+        ]
+      ]
+    },
+    "dns-list_async": {
+      "source": "76c0caf415640013d3f2be7dfa5cc61943ad2337bc5f75617979e7e774b49a78",
+      "duration": 604,
+      "lines": [
+        [
+          577,
+          "200"
+        ]
+      ]
+    },
+    "dns-timeout": {
+      "source": "e60a71f167c4a0f0074c7066920f7f1d1c4162a7a1a9a7ef77f5bc41162bc624",
+      "duration": 569,
+      "lines": [
+        [
+          548,
+          "200"
+        ]
+      ]
+    },
+    "dns-timeout_async": {
+      "source": "6cd249f7c420458c4d462420e4609025f3af996447438c3f7c98968aa5b2b89b",
+      "duration": 546,
+      "lines": [
+        [
+          522,
+          "200"
+        ]
+      ]
+    },
+    "ech": {
+      "source": "5266e299ca244f9cfe81ef4388fc5d4bdf5500c51099092c499df742f43861ee",
+      "duration": 425,
+      "lines": [
+        [
+          405,
+          "ECH accepted True"
+        ]
+      ]
+    },
+    "ech_async": {
+      "source": "f211c41d18d8b2ceb9e1fcb7384a6e8ff6eb90b3f47f9c0c3426c0cb48852d8b",
+      "duration": 492,
+      "lines": [
+        [
+          473,
+          "ECH accepted True"
+        ]
+      ]
+    },
+    "session-timeout": {
+      "source": "ace78b18928b4933ec1678d832b635b6db1aafc50915e09e22c5cb11a3eb08f1",
+      "duration": 421,
+      "lines": [
+        [
+          401,
+          "200"
+        ]
+      ]
+    },
+    "session-timeout_async": {
+      "source": "579ba3e3c05826fe9adf963f8cce7c5078bfe4663f8e0faeefc443ab99aa28df",
+      "duration": 434,
+      "lines": [
+        [
+          413,
+          "200"
+        ]
+      ]
+    },
+    "timeout-object": {
+      "source": "383b96801d088fcd67c9d7ed8a70e72aa3cdf2ee9a9447af22a38b48f577b917",
+      "duration": 438,
+      "lines": [
+        [
+          419,
+          "200"
+        ]
+      ]
+    },
+    "fingerprints": {
+      "source": "275ddf3c2f742a6ab98a54e6b523c252f4db0d930ada760dcd58212a129d599b",
+      "duration": 360,
+      "lines": [
+        [
+          84,
+          "Connecting with BoringSSL"
+        ],
+        [
+          336,
+          "Protocol HTTP/2.0"
+        ],
+        [
+          336,
+          "Status 200"
+        ]
+      ]
+    },
+    "fingerprints_async": {
+      "source": "85ff8fefa338cf3c820b0632368798fc63fd9b65605d8ff897d876e80dc08023",
+      "duration": 348,
+      "lines": [
+        [
+          330,
+          "Protocol HTTP/2.0"
+        ],
+        [
+          330,
+          "Status 200"
+        ]
+      ]
+    },
+    "happy-eyeballs": {
+      "source": "ec383990f6574e27b1e49abed9f79aed6f4d287b1fb212c674df1f9b4d3e5188",
+      "duration": 5255,
+      "lines": [
+        [
+          286,
+          "200 2606:4700::6810:7c60"
+        ]
+      ]
+    },
+    "happy-eyeballs_async": {
+      "source": "39a5c2e3e2d58053563defc9e437c66559995fdb6c65299e5476eb11c978f8d9",
+      "duration": 339,
+      "lines": [
+        [
+          320,
+          "200 104.16.124.96"
+        ]
+      ]
+    },
+    "structured-headers": {
+      "source": "f28b602f0ac6214b10c44127eab3415469856d7983422b9e838bcd3248d40789",
+      "duration": 445,
+      "lines": [
+        [
+          421,
+          "text/plain; charset=utf-8"
+        ],
+        [
+          421,
+          "utf-8"
+        ]
+      ]
+    },
+    "pre-send": {
+      "source": "0744cc28ed7e80c915a0c31b67a1cd7b41d22bf3eb4b4b353bde94bc171b7d5b",
+      "duration": 423,
+      "lines": [
+        [
+          278,
+          "HTTP/2.0"
+        ]
+      ]
+    },
+    "pre-send_async": {
+      "source": "5123970efad23afe4d10fd8203484ff01f2b45bac2755a6d8b4501b64a25af2a",
+      "duration": 430,
+      "lines": [
+        [
+          291,
+          "HTTP/2.0"
+        ]
+      ]
+    },
+    "connection-hook": {
+      "source": "056e5b691fa84ed83816cfc6e793887351754fffc73ccfa2b55b4d1cecc83150",
+      "duration": 424,
+      "lines": [
+        [
+          276,
+          "Connected to: HTTP/2.0"
+        ]
+      ]
+    },
+    "combine-hooks": {
+      "source": "1758595269df2a0bb7fa8bbe70ad00cecd66ee514d9ebf67b4f98d763203194f",
+      "duration": 514,
+      "lines": [
+        [
+          374,
+          "[Trace] Sending request to https://httpbingo.org/get"
+        ],
+        [
+          374,
+          "[Audit] Sync check triggered HTTP/2.0"
+        ],
+        [
+          498,
+          "[Mod] Received response with status 200"
+        ]
+      ]
+    },
+    "smooth-rate": {
+      "source": "5a5336c3406fa174dbcee7397a7fd43cc1e78f44003a361a8598db12c7ea3f57",
+      "duration": 1774,
+      "lines": [
+        [
+          432,
+          "0.34 200"
+        ],
+        [
+          724,
+          "0.63 200"
+        ],
+        [
+          1228,
+          "1.13 200"
+        ],
+        [
+          1730,
+          "1.64 200"
+        ]
+      ]
+    },
+    "smooth-rate_async": {
+      "source": "9a33ce5abf63c00346aa67c85029ad60dd20e0d855b4535816cfe86c86c263ab",
+      "duration": 1758,
+      "lines": [
+        [
+          407,
+          "0.32 200"
+        ],
+        [
+          715,
+          "0.63 200"
+        ],
+        [
+          1219,
+          "1.14 200"
+        ],
+        [
+          1718,
+          "1.64 200"
+        ]
+      ]
+    },
+    "burst-rate": {
+      "source": "b9aa66347a42d06200732528b515d1c621fcb9befa14c60d2494d672a5b9af82",
+      "duration": 1244,
+      "lines": [
+        [
+          406,
+          "0.32 200"
+        ],
+        [
+          535,
+          "0.45 200"
+        ],
+        [
+          719,
+          "0.63 200"
+        ],
+        [
+          1217,
+          "1.13 200"
+        ]
+      ]
+    },
+    "burst-rate_async": {
+      "source": "a53b79f36bcb2599a4e1654aaec9ca8e05285bf5fc0935180139b5091b36c0e1",
+      "duration": 1224,
+      "lines": [
+        [
+          407,
+          "0.32 200"
+        ],
+        [
+          536,
+          "0.45 200"
+        ],
+        [
+          708,
+          "0.62 200"
+        ],
+        [
+          1207,
+          "1.12 200"
+        ]
+      ]
+    },
+    "retry-limit": {
+      "source": "6acd0401ff298621ddfa019532d85ee4c6484d6f8315d6f1f0417fdd7487094e",
+      "duration": 553,
+      "lines": [
+        [
+          516,
+          "429"
+        ]
+      ]
+    },
+    "retry-limit_async": {
+      "source": "720a94b06fa4c383febf5df5f8ce5fa38eb4016b359ebf61184e40ce5767ed60",
+      "duration": 566,
+      "lines": [
+        [
+          530,
+          "429"
+        ]
+      ]
+    },
+    "http-version": {
+      "source": "3311f21d72e3be6496b382e3bdc250de940d92f140c0af361ab234cf9710937b",
+      "duration": 318,
+      "lines": [
+        [
+          301,
+          "20"
+        ]
+      ]
+    },
+    "http-version_async": {
+      "source": "df3e35d5d127485f346f2d1a4cead01a17301a544c8143c3178fd5361f16bfda",
+      "duration": 288,
+      "lines": [
+        [
+          273,
+          "20"
+        ]
+      ]
+    },
+    "http3": {
+      "source": "cf8e61f5d9aaeb98891d74cf35cdd9f38e09ebfb570d3b502efd541b7bb99822",
+      "duration": 277,
+      "lines": [
+        [
+          77,
+          "Requesting robots.txt over QUIC"
+        ],
+        [
+          262,
+          "Protocol HTTP/3.0"
+        ],
+        [
+          262,
+          "Status 200"
+        ]
+      ]
+    },
+    "http3_async": {
+      "source": "173d0b576c17ebc90bf6edb35978e642c51349f969ed3aa89677ae984386d40f",
+      "duration": 319,
+      "lines": [
+        [
+          300,
+          "Protocol HTTP/3.0"
+        ],
+        [
+          300,
+          "Status 200"
+        ]
+      ]
+    },
+    "alt-port": {
+      "source": "ce2c1687d2b79c1865e99404005099d43de73d37bf3d41a88a825dd171f6b56c",
+      "duration": 111,
+      "lines": [
+        [
+          95,
+          "('example.org', 8544)"
+        ]
+      ]
+    },
+    "exclude-quic": {
+      "source": "906a1408b98fcf91448854d3d55f859debd8794034c17e73618c861a903a137b",
+      "duration": 334,
+      "lines": [
+        [
+          316,
+          "20"
+        ]
+      ]
+    },
+    "exclude-quic_async": {
+      "source": "c83e2e0ac9214c50b582f047e8f8364af4afec9283733c0da73d584c7dbbd7ac",
+      "duration": 327,
+      "lines": [
+        [
+          310,
+          "20"
+        ]
+      ]
+    },
+    "quic-cache": {
+      "source": "222b888a8d189968f90d2e21b1cfd2bc46dab295c04ff88ad83c17b241702b8a",
+      "duration": 102,
+      "lines": [
+        [
+          88,
+          "('example.org', 443)"
+        ]
+      ]
+    },
+    "quic-cache_async": {
+      "source": "81fdb0b85ac275e9c8dfbc2ec12676a7389c4b8ce0b595e2d6b4d08191ac4b7f",
+      "duration": 108,
+      "lines": [
+        [
+          93,
+          "('example.org', 443)"
+        ]
+      ]
+    },
+    "protocols": {
+      "source": "ee37e4d4746b36212b5a12ccf24ef24ce906ea3a0cd2856911d49e370aa6c34b",
+      "duration": 649,
+      "lines": [
+        [
+          411,
+          "HTTP/1.1 11"
+        ],
+        [
+          619,
+          "HTTP/2 20"
+        ]
+      ]
+    },
+    "protocols_async": {
+      "source": "8200769ad3974c5267f2dee6a3e71c4cf2e2ea990cedcb9ed24c2e14a12c8f53",
+      "duration": 721,
+      "lines": [
+        [
+          489,
+          "HTTP/1.1 11"
+        ],
+        [
+          699,
+          "HTTP/2 20"
+        ]
+      ]
+    },
+    "ipv4": {
+      "source": "219ca8d1cdf0db99c56e3d4e8e878b0f18a3550c38bcd46ef531e1c6082c15db",
+      "duration": 512,
+      "lines": [
+        [
+          494,
+          "66.241.125.232"
+        ]
+      ]
+    },
+    "bind-interface": {
+      "source": "88631e344be38124614986e61b60c71877e1fce638f4352281db1e95219b420e",
+      "duration": 503,
+      "lines": [
+        [
+          134,
+          "('0.0.0.0', 0)"
+        ],
+        [
+          484,
+          "200"
+        ]
+      ]
+    },
+    "multiplexing": {
+      "source": "fd425c0fb750d4d690b4d20e9874c95eaa40232817138187cc09626abc1eccef",
+      "duration": 1474,
+      "lines": [
+        [
+          330,
+          "Pending True True"
+        ],
+        [
+          458,
+          "Fast 200"
+        ],
+        [
+          1455,
+          "Slow 200"
+        ]
+      ],
+      "comparison": {
+        "protocol": "HTTP/2.0",
+        "sequential": {
+          "/delay/1": [
+            0,
+            1145
+          ],
+          "/get": [
+            1145,
+            1273
+          ]
+        },
+        "multiplexed": {
+          "/delay/1": [
+            0,
+            1125
+          ],
+          "/get": [
+            1,
+            127
+          ]
+        }
+      }
+    },
+    "multiplexing_async": {
+      "source": "8d8841fcd327d04723d549264f8aadd68d79cc2b2813ef387bee8a6f55e9c6dd",
+      "duration": 1435,
+      "lines": [
+        [
+          289,
+          "Pending True True"
+        ],
+        [
+          415,
+          "Fast 200"
+        ],
+        [
+          1410,
+          "Slow 200"
+        ]
+      ]
+    },
+    "gather-one": {
+      "source": "b668d2e792737001f1da08a9507eac3ef113b510db90834b3bcd9d6c818aed5f",
+      "duration": 1468,
+      "lines": [
+        [
+          1449,
+          "200"
+        ],
+        [
+          1449,
+          "Other response still lazy True"
+        ],
+        [
+          1449,
+          "200"
+        ]
+      ]
+    },
+    "gather-one_async": {
+      "source": "e0dc40e3223f23b9586bc5506afaa2b30e7d043d2e1755c015dcf41bddd10c43",
+      "duration": 1413,
+      "lines": [
+        [
+          1392,
+          "200"
+        ],
+        [
+          1392,
+          "Other response still lazy True"
+        ],
+        [
+          1392,
+          "200"
+        ]
+      ]
+    },
+    "resolve-on-access": {
+      "source": "19c4ee34c92a39cc3cf13c34b7605c07b40b9e19331e7959005e887031457943",
+      "duration": 1459,
+      "lines": [
+        [
+          1442,
+          "200"
+        ]
+      ]
+    },
+    "partial-gather": {
+      "source": "7573566b0739d6ae363a64cc1646c574e547186eb0206f5fed3a5ff45a352a2b",
+      "duration": 458,
+      "lines": [
+        [
+          434,
+          "Ready 1"
+        ],
+        [
+          437,
+          "[200, 200]"
+        ]
+      ]
+    },
+    "partial-gather_async": {
+      "source": "92e27da78da65db09d66ca033accf563328a45733d28ae444ab488cb0171b1e3",
+      "duration": 442,
+      "lines": [
+        [
+          421,
+          "Ready 1"
+        ],
+        [
+          424,
+          "[200, 200]"
+        ]
+      ]
+    },
+    "lazy-batch": {
+      "source": "e67166ba996910eb6b15d0dcfb06cb911f547050820fdbf8278177eb957481eb",
+      "duration": 1431,
+      "lines": [
+        [
+          284,
+          "Pending [True, True, True]"
+        ],
+        [
+          1413,
+          "[200, 200, 200]"
+        ]
+      ]
+    },
+    "pool-eviction": {
+      "source": "c32164c18ae390b9f36ff75f3c83b78672a31cd11f08255d355882e63c27ffba",
+      "duration": 649,
+      "lines": [
+        [
+          632,
+          "<Session {'http+unix://': <HTTPAdapter <PoolManager <TrafficPolice 0/2 (Idle)>>>, 'https://': <HTTPAdapter <PoolManager <HTTPSConnectionPool \"www.cloudflare.com:443\" <TrafficPolice 1/10 (Idle)>>; <HTTPSConnectionPool \"www.python.org:443\" <TrafficPolice 1/10 (Idle)>> <TrafficPolice 2/2 (Idle)>>>, 'http://': <HTTPAdapter <PoolManager <TrafficPolice 0/2 (Idle)>>>}>"
+        ]
+      ]
+    },
+    "pool-eviction_async": {
+      "source": "048572feda69ad00175e8545149307767194b67e6bf3bceb302cb94d343799c2",
+      "duration": 587,
+      "lines": [
+        [
+          566,
+          "<AsyncSession {'http+unix://': <AsyncHTTPAdapter <AsyncPoolManager <AsyncTrafficPolice 0/2 (Idle)>>>, 'https://': <AsyncHTTPAdapter <AsyncPoolManager <AsyncHTTPSConnection www.cloudflare.com:443 <AsyncTrafficPolice 1/10 (Idle)>>; <AsyncHTTPSConnection www.python.org:443 <AsyncTrafficPolice 1/10 (Idle)>> <AsyncTrafficPolice 2/2 (Idle)>>>, 'http://': <AsyncHTTPAdapter <AsyncPoolManager <AsyncTrafficPolice 0/2 (Idle)>>>}>"
+        ]
+      ]
+    },
+    "inspect-pools": {
+      "source": "31c5905f26c4b00c3bfed3ad71a62a5014c33a6c9b5f6b17199bc25eacf24003",
+      "duration": 452,
+      "lines": [
+        [
+          435,
+          "<Session {'http+unix://': <HTTPAdapter <PoolManager <TrafficPolice 0/10 (Idle)>>>, 'https://': <HTTPAdapter <PoolManager <HTTPSConnectionPool \"httpbingo.org:443\" <TrafficPolice 1/10 (Idle)>> <TrafficPolice 1/10 (Idle)>>>, 'http://': <HTTPAdapter <PoolManager <TrafficPolice 0/10 (Idle)>>>}>"
+        ]
+      ]
+    },
+    "inspect-pools_async": {
+      "source": "b37fb48553f4aeb564aa4e3a6650017d2e110b94103d757b86b3cbd8f0166ab6",
+      "duration": 433,
+      "lines": [
+        [
+          415,
+          "<AsyncSession {'http+unix://': <AsyncHTTPAdapter <AsyncPoolManager <AsyncTrafficPolice 0/10 (Idle)>>>, 'https://': <AsyncHTTPAdapter <AsyncPoolManager <AsyncHTTPSConnection httpbingo.org:443 <AsyncTrafficPolice 1/10 (Idle)>> <AsyncTrafficPolice 1/10 (Idle)>>>, 'http://': <AsyncHTTPAdapter <AsyncPoolManager <AsyncTrafficPolice 0/10 (Idle)>>>}>"
+        ]
+      ]
+    },
+    "send-prepared": {
+      "source": "418aa7448133f635fc608e58c23c328950b4f7a58d10b957ec59026fdb6b441c",
+      "duration": 473,
+      "lines": [
+        [
+          456,
+          "200"
+        ]
+      ]
+    },
+    "send-prepared_async": {
+      "source": "e504d278ac2e77b1ed440aea6a4d19d83ecb7ea4d55d4310a919c2bb38de9a40",
+      "duration": 451,
+      "lines": [
+        [
+          431,
+          "200"
+        ]
+      ]
+    },
+    "ca-bundle": {
+      "source": "fee79183de8eb778eb113c045d5d3cb418a7fd213cbce281a755fc9a511b4a79",
+      "duration": 114,
+      "lines": [
+        [
+          111,
+          "Trusted roots 158"
+        ]
+      ]
+    },
+    "redirects": {
+      "source": "e391d4542893e0fbcd8b190049c0198302bc872ad9d2c16ecdb988c590ba4cd5",
+      "duration": 822,
+      "lines": [
+        [
+          423,
+          "302 /relative-redirect/1"
+        ],
+        [
+          800,
+          "[302, 302]"
+        ],
+        [
+          800,
+          "200 https://httpbingo.org/get"
+        ]
+      ]
+    },
+    "redirects_async": {
+      "source": "9ced975fcdf6eb6e41a2d3a82221a2933f5cd749766d2ff2ee6baaa5a04a0225",
+      "duration": 820,
+      "lines": [
+        [
+          427,
+          "302 /relative-redirect/1"
+        ],
+        [
+          793,
+          "[302, 302]"
+        ],
+        [
+          793,
+          "200 https://httpbingo.org/get"
+        ]
+      ]
+    },
+    "raw-gzip": {
+      "source": "bf7a531d46e1ae4db8820e9f1817a646f18ee28bc6dd9422cfbe2cccfbbb18bc",
+      "duration": 472,
+      "lines": [
+        [
+          455,
+          "gzip"
+        ],
+        [
+          456,
+          "1f8b"
+        ]
+      ]
+    },
+    "raw-gzip_async": {
+      "source": "5e6dd0f7cae1533d8068513197f8922afba7053e95e1e0a286b9ef8ee83aa08e",
+      "duration": 449,
+      "lines": [
+        [
+          430,
+          "gzip"
+        ],
+        [
+          430,
+          "1f8b"
+        ]
+      ]
+    },
+    "revocation": {
+      "source": "576724989def3456836ed19ac7d69e6142d325a5a97f0c157414b00fc47ff7a3",
+      "duration": 350,
+      "lines": [
+        [
+          332,
+          "200"
+        ]
+      ]
+    },
+    "revocation_async": {
+      "source": "d50bf1bb16813328399bd2786233e88145dcaef8edc3b2aa3f1a54a8a1d5bc7a",
+      "duration": 330,
+      "lines": [
+        [
+          311,
+          "200"
+        ]
+      ]
+    },
+    "streaming": {
+      "source": "443517deeb75d9bc4e5fadbe9efe7a7e971052dcd99f2f9f9a100b52f9a34898",
+      "duration": 464,
+      "lines": [
+        [
+          426,
+          "8,192 bytes received"
+        ],
+        [
+          426,
+          "10,240 bytes received"
+        ],
+        [
+          426,
+          "14,330 bytes received"
+        ],
+        [
+          428,
+          "20,480 bytes received"
+        ],
+        [
+          433,
+          "24,570 bytes received"
+        ],
+        [
+          435,
+          "30,720 bytes received"
+        ],
+        [
+          437,
+          "38,906 bytes received"
+        ],
+        [
+          437,
+          "40,960 bytes received"
+        ],
+        [
+          439,
+          "45,050 bytes received"
+        ],
+        [
+          439,
+          "51,200 bytes received"
+        ],
+        [
+          442,
+          "55,290 bytes received"
+        ],
+        [
+          442,
+          "61,440 bytes received"
+        ],
+        [
+          444,
+          "65,530 bytes received"
+        ],
+        [
+          444,
+          "65,536 bytes received"
+        ]
+      ]
+    },
+    "raw-progress": {
+      "source": "707c8166d2f6ce618160bc3718e8430d6f086b1bec73d4c956d4caeb5bdad653",
+      "duration": 443,
+      "lines": [
+        [
+          426,
+          "Decoded bytes in chunk 4096"
+        ],
+        [
+          426,
+          "Transferred so far 4096"
+        ],
+        [
+          426,
+          "Decoded bytes in chunk 4096"
+        ],
+        [
+          426,
+          "Transferred so far 8192"
+        ],
+        [
+          426,
+          "Decoded bytes in chunk 4096"
+        ],
+        [
+          426,
+          "Transferred so far 12288"
+        ],
+        [
+          426,
+          "Decoded bytes in chunk 4096"
+        ],
+        [
+          426,
+          "Transferred so far 16384"
+        ]
+      ]
+    },
+    "raw-progress_async": {
+      "source": "962dfd7dc05a73f5e97f3d841f3751fb52335c0c7e92688dfc49d1ee77c74a5c",
+      "duration": 420,
+      "lines": [
+        [
+          402,
+          "Decoded bytes in chunk 4096"
+        ],
+        [
+          402,
+          "Transferred so far 4096"
+        ],
+        [
+          402,
+          "Decoded bytes in chunk 4096"
+        ],
+        [
+          402,
+          "Transferred so far 8192"
+        ],
+        [
+          402,
+          "Decoded bytes in chunk 4096"
+        ],
+        [
+          402,
+          "Transferred so far 12288"
+        ],
+        [
+          402,
+          "Decoded bytes in chunk 4096"
+        ],
+        [
+          402,
+          "Transferred so far 16384"
+        ]
+      ]
+    },
+    "fastapi-stream": {
+      "source": "a79f4939547abdb9e9c4021b23ff20aa6f3babc828912b5dc0b5a1876f005123",
+      "duration": 190,
+      "lines": [
+        [
+          158,
+          "200 {'message': 'hello from asgi'}"
+        ],
+        [
+          158,
+          "b'{\"body'"
+        ],
+        [
+          158,
+          "b'\":\"foo'"
+        ],
+        [
+          158,
+          "b'bar\"}'"
+        ]
+      ]
+    },
+    "fastapi-extensions": {
+      "source": "3f40ea2404cd4a503a501159fa89ab5a4366102f181ea92317174b885901310d",
+      "duration": 207,
+      "lines": [
+        [
+          176,
+          "echo: Hello"
+        ],
+        [
+          181,
+          "ServerSentEvent(event='message', data='event 0')"
+        ],
+        [
+          181,
+          "ServerSentEvent(event='message', data='event 1')"
+        ],
+        [
+          181,
+          "ServerSentEvent(event='message', data='event 2')"
+        ]
+      ]
+    },
+    "fastapi-extensions_async": {
+      "source": "a4c53c9624e29a2a8b0ae8d7c46fa3f13fd44b0aecef5df62f9970f36caefe19",
+      "duration": 195,
+      "lines": [
+        [
+          160,
+          "echo: Hello"
+        ],
+        [
+          165,
+          "ServerSentEvent(event='message', data='event 0')"
+        ],
+        [
+          165,
+          "ServerSentEvent(event='message', data='event 1')"
+        ],
+        [
+          165,
+          "ServerSentEvent(event='message', data='event 2')"
+        ]
+      ]
+    },
+    "flask-stream": {
+      "source": "c6572df3ea92ebae59f7ede6f135e7ad8db962d5dbb197f903cd3148d6493740",
+      "duration": 144,
+      "lines": [
+        [
+          122,
+          "200 {'message': 'hello from wsgi'}"
+        ],
+        [
+          122,
+          "b'{\"body'"
+        ],
+        [
+          122,
+          "b'\":\"foo'"
+        ],
+        [
+          122,
+          "b'bar\"}\\n'"
+        ]
+      ]
+    },
+    "flask-events": {
+      "source": "75bf0dd504bc790bcd33e2a42d2dd0e7b86c20e2f1bbd8a9e96fafe097c8ac23",
+      "duration": 141,
+      "lines": [
+        [
+          119,
+          "ServerSentEvent(event='message', data='event 0')"
+        ],
+        [
+          119,
+          "ServerSentEvent(event='message', data='event 1')"
+        ],
+        [
+          119,
+          "ServerSentEvent(event='message', data='event 2')"
+        ]
+      ]
+    },
+    "connection-timings": {
+      "source": "e38e30ea12fe4bb2fefa0fadcad1e79594b5fa12f4c4f7cefc7e203836cfc1da",
+      "duration": 442,
+      "lines": [
+        [
+          423,
+          "0:00:00.002195"
+        ],
+        [
+          423,
+          "0:00:00.044459"
+        ]
+      ]
+    },
+    "connection-timings_async": {
+      "source": "fea93b9c50b92fe85c40728d9b8b18dc2aa07e4dd16b4dd57046377b0dd2b7ec",
+      "duration": 430,
+      "lines": [
+        [
+          401,
+          "0:00:00.002238"
+        ],
+        [
+          401,
+          "0:00:00.039545"
+        ]
+      ]
+    },
+    "timings": {
+      "source": "004170bd9533041233bb39507ec89c9b6db13b57f07e47b6ec85fae6b7a72258",
+      "duration": 564,
+      "lines": [
+        [
+          86,
+          "Request 1"
+        ],
+        [
+          413,
+          "  DNS 0:00:00.002093"
+        ],
+        [
+          413,
+          "  TLS 0:00:00.044105"
+        ],
+        [
+          413,
+          "  Response 0:00:00.323613"
+        ],
+        [
+          413,
+          "Request 2"
+        ],
+        [
+          542,
+          "  DNS 0:00:00"
+        ],
+        [
+          542,
+          "  TLS 0:00:00"
+        ],
+        [
+          542,
+          "  Response 0:00:00.128694"
+        ]
+      ]
+    },
+    "trailers": {
+      "source": "4f57e62f0f63a48dab357cd538c6cb18875ba0b53e8db98541b486c078722960",
+      "duration": 441,
+      "lines": [
+        [
+          424,
+          "{'foo': 'baz'}"
+        ]
+      ]
+    },
+    "trailers_async": {
+      "source": "743d340d85f5aa54434e3b55660375d972aed64ddfd4ad132157434ea8d01591",
+      "duration": 427,
+      "lines": [
+        [
+          408,
+          "{'foo': 'baz'}"
+        ]
+      ]
+    },
+    "early-hints": {
+      "source": "424b026ae78e43ff875517d53a4313dae30749b5404d1f8fa54f555a6932c6aa",
+      "duration": 486,
+      "lines": [
+        [
+          344,
+          "103 </hinted.png>; rel=preload; as=image"
+        ],
+        [
+          469,
+          "Final status 200"
+        ]
+      ]
+    },
+    "early-hints_async": {
+      "source": "e1765b083eb41e93c5d9986530b2c41de27fca887b31c75bba8766e37bbb1e9d",
+      "duration": 308,
+      "lines": [
+        [
+          285,
+          "103 </hinted.png>; rel=preload; as=image"
+        ],
+        [
+          292,
+          "Final status 200"
+        ]
+      ]
+    },
+    "unix-request": {
+      "source": "83f4d6528d382954170bd61644bf1933713136bfc1f32e1aab6ee47efbc63f40",
+      "duration": 96,
+      "lines": [
+        [
+          84,
+          "200 {'version': '1.0'}"
+        ]
+      ],
+      "args": [
+        "example.sock"
+      ]
+    },
+    "unix-request_async": {
+      "source": "cc81dde7cc63bcb6bade383ca0fe7104c654fdc849659ea6b05322e9b0ea757f",
+      "duration": 106,
+      "lines": [
+        [
+          94,
+          "200 {'version': '1.0'}"
+        ]
+      ],
+      "args": [
+        "example.sock"
+      ]
+    },
+    "unix-concurrent": {
+      "source": "04ff20a3a5abc27717d5b7775bf923d042057a94496dd7844417062843163ff5",
+      "duration": 112,
+      "lines": [
+        [
+          98,
+          "{'version': '1.0'}"
+        ],
+        [
+          98,
+          "{'status': 'ready'}"
+        ]
+      ],
+      "args": [
+        "example.sock"
+      ]
+    },
+    "unix-concurrent_async": {
+      "source": "74be6e861fcd22f210ecdd45d956796140ca284417f731f802171e3a19628e08",
+      "duration": 102,
+      "lines": [
+        [
+          90,
+          "{'version': '1.0'}"
+        ],
+        [
+          90,
+          "{'status': 'ready'}"
+        ]
+      ],
+      "args": [
+        "example.sock"
+      ]
+    },
+    "unix-events": {
+      "source": "6b61e4e0fd594069eb0655c98e95d4c25a5ecbb1b4c04df9e51b2f888f8f2ce1",
+      "duration": 97,
+      "lines": [
+        [
+          84,
+          "first"
+        ],
+        [
+          84,
+          "second"
+        ],
+        [
+          85,
+          "Hello"
+        ]
+      ],
+      "args": [
+        "example.sock"
+      ]
+    },
+    "unix-events_async": {
+      "source": "9d3da7c7dc76591f9ac3e88849f9366958ccb649f46fbc308a8d8da410ea0d77",
+      "duration": 104,
+      "lines": [
+        [
+          88,
+          "first"
+        ],
+        [
+          88,
+          "second"
+        ],
+        [
+          90,
+          "Hello"
+        ]
+      ],
+      "args": [
+        "example.sock"
+      ]
+    },
+    "file-stream": {
+      "source": "ff73fd5508961cff3baa0464f1af97fdec129b7d0ce6886196bf96e2f6fc7198",
+      "duration": 439,
+      "lines": [
+        [
+          418,
+          "200 data:application/octet-stream;base64,SGVsbG8sIE5pcXVlc3RzIQ=="
+        ]
+      ]
+    },
+    "file-stream_async": {
+      "source": "29c2ede020f2beb5a91a595f7066129cdda3c2a336ce411b9a0904e144bcab55",
+      "duration": 437,
+      "lines": [
+        [
+          417,
+          "200 data:application/octet-stream;base64,SGVsbG8sIE5pcXVlc3RzIQ=="
+        ]
+      ]
+    },
+    "upload-generator": {
+      "source": "9f48e1982a023781cfbc72f80f833d7acc6dbc772b10dc0205047eb19f44dc00",
+      "duration": 448,
+      "lines": [
+        [
+          432,
+          "200"
+        ]
+      ]
+    },
+    "upload-generator_async": {
+      "source": "b3197e5637ac92eedb62e83068db9e71d83ade97e467c06db2621ee4285f98a0",
+      "duration": 432,
+      "lines": [
+        [
+          404,
+          "200"
+        ]
+      ]
+    },
+    "upload-hook": {
+      "source": "332f6c5b189f3d8da6682ca05c08236bd0c6cca5b3fd7a068879ceb76e16d1f1",
+      "duration": 497,
+      "lines": [
+        [
+          304,
+          "Uploaded 98304 bytes"
+        ]
+      ]
+    },
+    "upload-hook_async": {
+      "source": "98324bcc0c828f1c56b8235091adb19f9fc2ba9ddd82977df8a90729e564205f",
+      "duration": 481,
+      "lines": [
+        [
+          299,
+          "Uploaded 98304 bytes"
+        ]
+      ]
+    },
+    "ws-ping": {
+      "source": "13b366d4fc71759e077c9f3b9024eb5c8895f06adbba153dc50e4f55b27dc293",
+      "duration": 472,
+      "lines": [
+        [
+          454,
+          "After ping"
+        ]
+      ]
+    },
+    "ws-ping_async": {
+      "source": "ab493265b8516c40bd45943c08a3bd16e2a78cef831c1d88b41cad5c59f11e4b",
+      "duration": 502,
+      "lines": [
+        [
+          487,
+          "After ping"
+        ]
+      ]
+    },
+    "duplex": {
+      "source": "5db44473ce5f591442780fa2ecd7dbcca8fce30ebec838c1126b233bc0ca2a7a",
+      "duration": 486,
+      "lines": [
+        [
+          470,
+          "one"
+        ],
+        [
+          471,
+          "two"
+        ]
+      ]
+    },
+    "duplex_async": {
+      "source": "ef5ba20afc089b5be63af99459aab9c80592b16f3effd0e8ba2791bec58cb9b0",
+      "duration": 472,
+      "lines": [
+        [
+          453,
+          "one"
+        ],
+        [
+          454,
+          "two"
+        ]
+      ]
+    },
+    "session-cookies": {
+      "source": "a3dc49f592b83f6b4dd9f14cf5431bef8afb74d939c007db7dcf5100d42d3cbb",
+      "duration": 664,
+      "lines": [
+        [
+          644,
+          "{'sessioncookie': '123456789'}"
+        ]
+      ]
+    },
+    "session-cookies_async": {
+      "source": "94d22545885f0c8bc13e04a5a5f4f5355d453a7e952703ce3d0892ff10134c9d",
+      "duration": 664,
+      "lines": [
+        [
+          638,
+          "{'sessioncookie': '123456789'}"
+        ]
+      ]
+    },
+    "session-headers": {
+      "source": "a800b64cbdc3ffa5f7fac2ee5924534c13f5021f1dbbf30236fa0b63e62dfcf7",
+      "duration": 424,
+      "lines": [
+        [
+          404,
+          "true true"
+        ]
+      ]
+    },
+    "session-headers_async": {
+      "source": "c9dd3cdcf824d7d6af684f3dd3c3d14c22469886e9e7f8a880e18391fdc5a345",
+      "duration": 428,
+      "lines": [
+        [
+          408,
+          "true true"
+        ]
+      ]
+    },
+    "request-cookies": {
+      "source": "3cd4eeddef422346e4b7661309a532d7b40521304470b40db2fe95061e3852cf",
+      "duration": 546,
+      "lines": [
+        [
+          401,
+          "{'from-my': 'browser'}"
+        ],
+        [
+          526,
+          "{}"
+        ]
+      ]
+    },
+    "request-cookies_async": {
+      "source": "bdf15716f78af301c2c8e92919a99f583a44bf8241820baa11ea19eac9a8af3d",
+      "duration": 579,
+      "lines": [
+        [
+          440,
+          "{'from-my': 'browser'}"
+        ],
+        [
+          560,
+          "{}"
+        ]
+      ]
+    },
+    "close-session": {
+      "source": "b5b03aa95eeb91aeaf65b2ba269203335a27b6fb70ea7d97cec2df658ea0dd00",
+      "duration": 577,
+      "lines": [
+        [
+          558,
+          "123456789"
+        ]
+      ]
+    },
+    "close-session_async": {
+      "source": "6a7e19b4424dae5ba03f048972d558e890fa5731358b3e71b45dbf239d9d8cd1",
+      "duration": 563,
+      "lines": [
+        [
+          544,
+          "123456789"
+        ]
+      ]
+    },
+    "outgoing-only": {
+      "source": "02ab1d50e89b00338c94f7ebf024ed8731e127848b46c405a4b5c5e29e887bfa",
+      "duration": 568,
+      "lines": [
+        [
+          549,
+          "{'outgoing': 'yes'}"
+        ],
+        [
+          549,
+          "{'outgoing': 'yes'}"
+        ]
+      ]
+    },
+    "keepalive": {
+      "source": "ff5266af4d2203edd99ac0ee4e15d3a273308ab03d65cbe53e2c0b48f3914893",
+      "duration": 436,
+      "lines": [
+        [
+          417,
+          "200 20"
+        ]
+      ]
+    },
+    "keepalive_async": {
+      "source": "c097e05f118895462ce89c78a51f5f0e483ef8008564f7e0a7bb598fc717cb46",
+      "duration": 433,
+      "lines": [
+        [
+          415,
+          "200 20"
+        ]
+      ]
+    },
+    "gather-batch": {
+      "source": "f61f4d58d7f5709e6e83d999dee30045ebfdff7d1a9b346e8026bb438a63e9d8",
+      "duration": 2448,
+      "lines": [
+        [
+          2422,
+          "200"
+        ],
+        [
+          2422,
+          "200"
+        ]
+      ]
+    },
+    "gather-batch_async": {
+      "source": "10f23b11f8eaae89f926a025abbbb1410656e6d450469ce4883a4a6011dc0aea",
+      "duration": 2440,
+      "lines": [
+        [
+          2412,
+          "200"
+        ],
+        [
+          2412,
+          "200"
+        ]
+      ]
+    },
+    "basic-auth": {
+      "source": "4d9cdccb7c27176f43e1bf6ae2309679caca1aa98d7abaf4989e3fe4c146b196",
+      "duration": 435,
+      "lines": [
+        [
+          412,
+          "200"
+        ]
+      ]
+    },
+    "digest-auth": {
+      "source": "f72a7e3f88f3ad3b975bcaf70fb00ad3c6f7d92183235798dd159792b481d5ee",
+      "duration": 554,
+      "lines": [
+        [
+          527,
+          "200 [401]"
+        ]
+      ]
+    },
+    "digest-auth_async": {
+      "source": "cbba4405cf3f73626d58c888bc56c1da402bd7ff1a8e7112f70a9f58684013f4",
+      "duration": 555,
+      "lines": [
+        [
+          528,
+          "200 [401]"
+        ]
+      ]
+    }
+  }
+}

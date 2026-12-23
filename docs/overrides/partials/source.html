@@ -1,0 +1,16 @@
+{# The drawer only needs a link. Avoid fetching GitHub statistics on every page. #}
+<a href="{{ config.repo_url }}" class="md-source" aria-label="Niquests on GitHub">
+  <span class="md-source__icon md-icon">{% include ".icons/simple/github.svg" %}</span>
+  <span class="md-source__repository">jawah/niquests</span>
+</a>
+<template id="topic-icons">
+  {% for title, icon in [
+    ('Home','house'), ('Start here','compass'), ('Examples','book-marked'), ('Interactive tools','sliders-horizontal'), ('Essentials','book-open'),
+    ('Sessions and concurrency','workflow'), ('Streaming and real-time','radio'),
+    ('HTTP protocols','network'), ('DNS and networking','globe'),
+    ('TLS and security','shield-check'), ('Runtimes and integrations','flask-conical'),
+    ('Extensions','blocks'), ('API references','braces'), ('Contribute','git-pull-request'), ('Community','users')
+  ] %}
+    <span aria-hidden="true" data-topic="{{ title }}">{% include ".icons/lucide/" ~ icon ~ ".svg" %}</span>
+  {% endfor %}
+</template>

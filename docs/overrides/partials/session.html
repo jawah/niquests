@@ -1,0 +1,104 @@
+<div class="tool-row">
+  <div class="choices" role="group" aria-label="Session type">
+    <button value="sync" aria-pressed="true">{% include ".icons/lucide/arrow-right-left.svg" %}Sync</button>
+    <button value="async" aria-pressed="false">{% include ".icons/lucide/git-fork.svg" %}Async</button>
+  </div>
+  <button data-reset>{% include ".icons/lucide/rotate-ccw.svg" %}Reset</button>
+</div>
+<details class="builder-section" data-section="http" open>
+  <summary>{% include ".icons/lucide/layers.svg" %}HTTP and multiplexing{% include ".icons/lucide/chevron-down.svg" %}</summary>
+  <div class="version-set" role="group" aria-labelledby="http-versions">
+    <strong id="http-versions">HTTP versions</strong>
+    <div class="versions">
+      {% for name, label in [('http1', 'HTTP/1.1'), ('http2', 'HTTP/2'), ('http3', 'HTTP/3')] %}
+        <label><input type="checkbox" name="{{ name }}" checked>{{ label }}</label>
+      {% endfor %}
+    </div>
+  </div>
+  <label class="builder-toggle">
+    <span>Enable lazy response resolution<small id="multiplex-hint"></small></span>
+    <input type="checkbox" name="multiplexed" role="switch" aria-label="Enable lazy response resolution" aria-describedby="multiplex-hint">
+  </label>
+</details>
+<details class="builder-section" data-section="dns">
+  <summary>{% include ".icons/lucide/network.svg" %}DNS and IP addresses{% include ".icons/lucide/chevron-down.svg" %}</summary>
+  <div class="builder-options">
+    <label>DNS resolver
+      <span class="builder-select">
+        <select name="resolver">
+          <option value="">Session default</option>
+          <option value="system://default">System</option>
+          <option value="doh+cloudflare://">Cloudflare · HTTPS</option>
+          <option value="doh+google://">Google · HTTPS</option>
+          <option value="dot+google://">Google · TLS</option>
+          <option value="doq+adguard://">AdGuard · QUIC</option>
+          <option value="dou://1.1.1.1">Cloudflare · UDP</option>
+          <option value="split">Split DNS · by hostname</option>
+          <option value="custom">Custom URLs</option>
+        </select>
+        {% include ".icons/lucide/chevron-down.svg" %}
+      </span>
+    </label>
+    <div data-custom hidden>
+      <label for="resolver-urls">Resolver URLs</label>
+      <textarea id="resolver-urls" rows="2" spellcheck="false" autocomplete="off" aria-describedby="resolver-hint" placeholder="system://default?hosts=example.org,*.example.org&#10;doh+google://"></textarea>
+      <small id="resolver-hint">One URL per line. Sharing is off for custom URLs. Leave credentials out.</small>
+    </div>
+    <div class="family-row" role="group" aria-labelledby="ip-families">
+      <span id="ip-families">IP versions</span>
+      <div class="versions">
+        <label><input type="checkbox" name="ipv4" checked>IPv4</label>
+        <label><input type="checkbox" name="ipv6" checked>IPv6</label>
+      </div>
+    </div>
+    <label>Happy Eyeballs
+      <span class="builder-select">
+        <select name="happy_eyeballs">
+          <option value="">Off</option>
+          <option value="auto">On · automatic</option>
+          <option value="custom">Set address limit</option>
+        </select>
+        {% include ".icons/lucide/chevron-down.svg" %}
+      </span>
+    </label>
+    <label data-race hidden>Parallel addresses
+      <input type="number" name="addresses" value="4" min="2" required>
+    </label>
+  </div>
+</details>
+<details class="builder-section" data-section="tls">
+  <summary>{% include ".icons/lucide/shield-check.svg" %}TLS and certificates{% include ".icons/lucide/chevron-down.svg" %}</summary>
+  {% include "partials/tls.html" %}
+</details>
+<details class="builder-section" data-section="timeouts">
+  <summary>{% include ".icons/lucide/timer.svg" %}Timeouts and retries{% include ".icons/lucide/chevron-down.svg" %}</summary>
+  <div class="builder-options">
+    <label>Retries<input type="number" name="retries" min="0" value="0" required></label>
+    <label>Timeouts
+      <span class="builder-select">
+        <select name="timeout"><option value="">Session default</option><option value="pair">Connect and read</option></select>
+        {% include ".icons/lucide/chevron-down.svg" %}
+      </span>
+    </label>
+  </div>
+  <div class="time-limits" data-timeouts hidden>
+    <label>Connect<span><input type="number" name="connect" min="0.001" step="any" value="3.05" required>s</span></label>
+    <label>Read<span><input type="number" name="read" min="0.001" step="any" value="30" required>s</span></label>
+  </div>
+</details>
+<details class="builder-section" data-section="pools">
+  <summary>{% include ".icons/lucide/sliders-horizontal.svg" %}Pools and keep-alive{% include ".icons/lucide/chevron-down.svg" %}</summary>
+  <div class="pool-limits">
+    <label>Origin pools<input type="number" name="pool_connections" min="1" value="10" required></label>
+    <label>Connections per pool<input type="number" name="pool_maxsize" min="1" value="10" required></label>
+  </div>
+  <label class="builder-toggle">
+    <span>Configure Keep-alive strategy<small id="ping-hint"></small></span>
+    <input type="checkbox" name="keepalive" role="switch" aria-label="Configure Keep-alive strategy" aria-describedby="ping-hint" checked>
+  </label>
+  <div class="time-limits">
+    <label>Auto close connection after<span><input type="number" name="keepalive_delay" min="0" step="any" value="600" required>s</span></label>
+    <label>Send a ping after<span><input type="number" name="keepalive_idle_window" min="1" step="any" value="60" required>s</span></label>
+  </div>
+</details>
+<p class="config-error" role="alert" hidden></p>

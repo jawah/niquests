@@ -5,9 +5,9 @@ build:
   tools:
     python: "3.12"
 
-sphinx:
-   configuration: docs/conf.py
-
-python:
-   install:
-   - requirements: docs/requirements.txt
+  commands:
+    - python -m pip install -r docs/requirements.txt .
+    - python docs/build.py --strict
+    - python docs/check.py
+    - mkdir -p "$READTHEDOCS_OUTPUT/html"
+    - cp -R docs/_build/zensical/. "$READTHEDOCS_OUTPUT/html/"

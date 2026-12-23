@@ -1,0 +1,67 @@
+{
+  "api": {
+    "api": "Developer interface",
+    "sessionapi": "Session",
+    "api-cookies": "Cookies"
+  },
+  "community/extensions": {
+    "niquests-cache-filesystem": "niquests-cache"
+  },
+  "community/faq": {
+    "faq": "Frequently asked questions",
+    "urllib3-future-namespace": "Why urllib3.future provides the urllib3 namespace",
+    "urllib3-future-cohabitation": "Cohabitation"
+  },
+  "community/support": {
+    "support": "Support"
+  },
+  "community/updates": {
+    "updates": "Community updates"
+  },
+  "dev/contributing": {
+    "contributing": "Contributor's guide",
+    "early-feedback": "Get early feedback",
+    "bug-reports": "Bug reports"
+  },
+  "dev/httpx": {
+    "httpx-to-niquests-compatibility-guide": "HTTPX → Niquests guide"
+  },
+  "dev/migrate": {
+    "migrate": "Requests → Niquests guide"
+  },
+  "user/advanced": {
+    "advanced": "Advanced usage",
+    "session-objects": "Session objects",
+    "request-and-response-objects": "Setting a base URL",
+    "prepared-requests": "Prepared requests",
+    "verification": "TLS certificate verification",
+    "ca-certificates": "CA certificates",
+    "tls-configuration": "TLS configuration",
+    "body-content-workflow": "Body content workflow",
+    "keep-alive": "Keep-alive",
+    "streaming-uploads": "Streaming uploads",
+    "chunk-encoding": "Chunk-encoded requests",
+    "multipart": "POST multiple multipart-encoded files",
+    "event-hooks": "Event hooks",
+    "custom-auth": "Custom authentication",
+    "streaming-requests": "Streaming requests",
+    "proxies": "Proxies",
+    "compliance": "Compliance",
+    "http-verbs": "HTTP verbs",
+    "custom-verbs": "Custom verbs",
+    "link-headers": "Link headers",
+    "transport-adapters": "Transport adapters",
+    "blocking-or-nonblocking": "Blocking or non-blocking?",
+    "timeouts": "Timeouts",
+    "wasi-advanced": "WASI transports and capabilities"
+  },
+  "user/authentication": {
+    "authentication": "Authentication"
+  },
+  "user/install": {
+    "install": "Installation of Niquests"
+  },
+  "user/quickstart": {
+    "quickstart": "Quickstart"
+  }
+}

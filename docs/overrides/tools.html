@@ -1,0 +1,46 @@
+{% extends "main.html" %}
+{% block extrahead %}
+  {{ super() }}
+  <link rel="stylesheet" href="{{ 'assets/tools.css' | url }}">
+  <script defer src="{{ 'assets/tools.js' | url }}"></script>
+{% endblock %}
+{% block content %}
+  {{ super() }}
+  <template id="tool" data-name="{{ page.meta.tool }}">
+    {% set builder = page.meta.tool == 'session' %}
+    <div class="experiment {{ page.meta.tool }}{% if builder %} builder{% endif %}">
+      <div class="tool-controls">
+        {% if builder %}
+        {% include "partials/session.html" %}
+        {% else %}
+        <div class="choices" role="group" aria-label="Connection">
+          <button value="tcp" aria-pressed="true">TCP + TLS</button>
+          <button value="quic">QUIC</button>
+          <button value="reuse">Reused</button>
+        </div>
+        <div class="stages" role="group" aria-label="Request stage">
+          {% for icon, title in [('globe','DNS'), ('network','TCP'), ('shield-check','TLS'), ('send','HTTP'), ('inbox','Response')] %}
+          <button value="{{ loop.index0 }}">{% include ".icons/lucide/" ~ icon ~ ".svg" %}<span>{{ title }}</span></button>
+          {% endfor %}
+        </div>
+        <div class="stage-description" aria-live="polite">
+          <strong></strong><p></p><a>Read the guide {% include ".icons/lucide/arrow-right.svg" %}</a>
+        </div>
+        {% endif %}
+      </div>
+      <section class="generated">
+        <div class="tool-row"><strong>{% include ".icons/lucide/terminal.svg" %}{{ page.meta.tool }}.py</strong>
+          {% if builder %}
+            <button title="Copy configuration link" aria-label="Copy configuration link" data-share>{% include ".icons/lucide/share-2.svg" %}</button>
+          {% endif %}
+          <button title="Download Python" aria-label="Download Python" data-save>{% include ".icons/lucide/download.svg" %}</button>
+          <button title="Copy code" aria-label="Copy code" data-copy-code>{% include ".icons/lucide/copy.svg" %}</button>
+        </div>
+        <pre tabindex="0" aria-label="Python example"><code></code></pre>
+        {% if builder %}
+          <div class="explanation" role="status">{% include ".icons/lucide/info.svg" %}<span></span></div>
+        {% endif %}
+      </section>
+    </div>
+  </template>
+{% endblock %}

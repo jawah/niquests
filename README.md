@@ -2,7 +2,7 @@
     <img src="https://user-images.githubusercontent.com/9326700/282852138-160f32e9-e6cf-495f-b39d-99891602acf9.png" alt="Niquests Logo"/>
 </div>
 
-**Niquests** is a simple, yet elegant, HTTP library. It is a drop-in replacement for **Requests**, which is under feature freeze. ✨ **Were you used to betamax, requests-mock, responses, ...?** [See how they still work! We got you covered.](https://niquests.readthedocs.io/en/latest/community/extensions.html)
+**Niquests** is a simple, yet elegant, HTTP library. It is a drop-in replacement for **Requests**, which is under feature freeze. ✨ **Were you used to betamax, requests-mock, responses, ...?** [See how they still work! We got you covered.](https://niquests.readthedocs.io/en/latest/community/extensions/)
 
 <div align="center">
     <table>
@@ -75,13 +75,13 @@ Niquests officially supports Python or PyPy 3.7+. Even WASI or Pyodide!
 
 Niquests is ready for the demands of building scalable, robust and reliable HTTP–speaking applications.
 
-- [DNS over HTTPS, DNS over QUIC, DNS over TLS, and DNS over UDP](https://niquests.readthedocs.io/en/latest/user/quickstart.html#dns-resolution)
+- [DNS over HTTPS, DNS over QUIC, DNS over TLS, and DNS over UDP](https://niquests.readthedocs.io/en/latest/guide/dns/#dns-resolution)
 - Automatic Content Decompression and Decoding
-- [OS truststore by default, no more certifi!](https://niquests.readthedocs.io/en/latest/user/advanced.html#ca-certificates)
-- [OCSP Certificate Revocation Verification](https://niquests.readthedocs.io/en/latest/user/advanced.html#ocsp-and-certificate-revocation)
-- [Advanced connection timings inspection](https://niquests.readthedocs.io/en/latest/user/advanced.html#inspect-network-timings)
-- [In-memory certificates (CAs, and mTLS)](https://niquests.readthedocs.io/en/latest/user/advanced.html#in-memory-certificates)
-- [Browser-style TLS/SSL Verification](https://niquests.readthedocs.io/en/latest/user/advanced.html#tls-certificate-verification)
+- [OS truststore by default, no more certifi!](https://niquests.readthedocs.io/en/latest/guide/certificates/#ca-certificates)
+- [OCSP Certificate Revocation Verification](https://niquests.readthedocs.io/en/latest/guide/revocation/#ocsp-and-certificate-revocation)
+- [Advanced connection timings inspection](https://niquests.readthedocs.io/en/latest/guide/timings/#inspect-network-timings)
+- [In-memory certificates (CAs, and mTLS)](https://niquests.readthedocs.io/en/latest/guide/mtls/#in-memory-certificates)
+- [Browser-style TLS/SSL Verification](https://niquests.readthedocs.io/en/latest/guide/certificates/#tls-certificate-verification)
 - Certificate Revocation List (CRL)
 - Sessions with Cookie Persistence
 - Keep-Alive & Connection Pooling
@@ -90,31 +90,31 @@ Niquests is ready for the demands of building scalable, robust and reliable HTTP
 - Basic & Digest Authentication
 - Familiar `dict`–like Cookies
 - Network settings fine-tuning
-- [HTTP/2 with prior knowledge](https://niquests.readthedocs.io/en/latest/user/advanced.html#http-2-with-prior-knowledge)
+- [HTTP/2 with prior knowledge](https://niquests.readthedocs.io/en/latest/guide/http3/#http2-with-prior-knowledge)
 - Browser TLS Impersonator
-- [Object-oriented headers](https://niquests.readthedocs.io/en/latest/api.html#niquests.Response.oheaders)
+- [Object-oriented headers](https://niquests.readthedocs.io/en/latest/api/models/#niquests.Response.oheaders)
 - Multi-part File Uploads
-- [Swappable TLS Backend](https://niquests.readthedocs.io/en/latest/user/advanced.html#alternative-tls-backend)
+- [Swappable TLS Backend](https://niquests.readthedocs.io/en/latest/guide/backends/#alternative-tls-backend)
 - Post-Quantum Security
 - Chunked HTTP Requests
 - Fully type-annotated!
-- [Run in the Browser!](https://niquests.readthedocs.io/en/latest/user/quickstart.html#running-in-the-browser-pyodide)
-- [SOCKS Proxy Support](https://niquests.readthedocs.io/en/latest/user/advanced.html#socks)
-- [Connection Timeouts](https://niquests.readthedocs.io/en/latest/user/quickstart.html#timeouts)
-- [Streaming Downloads](https://niquests.readthedocs.io/en/latest/user/advanced.html#body-content-workflow)
+- [Run in the Browser!](https://niquests.readthedocs.io/en/latest/guide/pyodide/#running-in-the-browser-pyodide)
+- [SOCKS Proxy Support](https://niquests.readthedocs.io/en/latest/guide/proxies/#socks)
+- [Connection Timeouts](https://niquests.readthedocs.io/en/latest/guide/errors/#timeouts)
+- [Streaming Downloads](https://niquests.readthedocs.io/en/latest/guide/streaming/#body-content-workflow)
 - HTTP/2 by default
-- [HTTP/3 over QUIC](https://niquests.readthedocs.io/en/latest/user/quickstart.html#http-3-over-quic)
-- [Early Responses](https://niquests.readthedocs.io/en/latest/user/advanced.html#early-responses)
-- [Happy Eyeballs](https://niquests.readthedocs.io/en/latest/user/quickstart.html#happy-eyeballs)
-- [Multiplexed!](https://niquests.readthedocs.io/en/latest/user/quickstart.html#lazy-responses-and-manual-scheduling)
-- [Thread-safe!](https://niquests.readthedocs.io/en/latest/user/advanced.html#thread-safety)
-- [WebSocket!](https://niquests.readthedocs.io/en/latest/user/quickstart.html#websockets)
-- [Trailers!](https://niquests.readthedocs.io/en/latest/user/advanced.html#http-trailers)
+- [HTTP/3 over QUIC](https://niquests.readthedocs.io/en/latest/guide/http3/#http3-over-quic)
+- [Early Responses](https://niquests.readthedocs.io/en/latest/guide/trailers/#early-responses)
+- [Happy Eyeballs](https://niquests.readthedocs.io/en/latest/guide/happy-eyeballs/#happy-eyeballs)
+- [Multiplexed!](https://niquests.readthedocs.io/en/latest/guide/multiplexing/#lazy-responses-and-manual-scheduling)
+- [Thread-safe!](https://niquests.readthedocs.io/en/latest/user/advanced/#thread-safety)
+- [WebSocket!](https://niquests.readthedocs.io/en/latest/guide/websockets/#websockets)
+- [Trailers!](https://niquests.readthedocs.io/en/latest/guide/trailers/#http-trailers)
 - DNSSEC!
-- [Async!](https://niquests.readthedocs.io/en/latest/user/quickstart.html#async-session)
-- [WASI!](https://niquests.readthedocs.io/en/latest/user/quickstart.html#running-as-a-wasi-component)
-- [SSE!](https://niquests.readthedocs.io/en/latest/user/quickstart.html#server-sent-events-sse)
-- [ECH!](https://niquests.readthedocs.io/en/latest/user/advanced.html#encrypted-client-hello)
+- [Async!](https://niquests.readthedocs.io/en/latest/guide/async/#async-session)
+- [WASI!](https://niquests.readthedocs.io/en/latest/guide/wasi/#running-as-a-wasi-component)
+- [SSE!](https://niquests.readthedocs.io/en/latest/guide/sse/#server-sent-events-sse)
+- [ECH!](https://niquests.readthedocs.io/en/latest/guide/ech/#encrypted-client-hello)
 
 Need something more? Create an issue, we **actively** listen.
 
@@ -127,6 +127,13 @@ really pleasant in its usage. We believe that **Requests** has the most inclusiv
 We intend to keep it that way. As long as we can, long live Niquests!
 
 How about a nice refresher with a mere `CTRL+H` _import requests_ **to** _import niquests as requests_ ?
+
+## Contribute
+
+[Set up a checkout](https://niquests.readthedocs.io/en/latest/dev/contributing/),
+[follow a real bug fix](https://niquests.readthedocs.io/en/latest/dev/contributing/first-change/)
+or [find the tests for a feature](https://niquests.readthedocs.io/en/latest/tools/architecture/#code-map).
+For documentation changes, see [Writing documentation](https://niquests.readthedocs.io/en/latest/dev/contributing/documentation/).
 
 ## 💼 For Enterprise
 

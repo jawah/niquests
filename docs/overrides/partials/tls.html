@@ -1,0 +1,43 @@
+<div class="builder-options">
+  <label>TLS backend
+    <span class="builder-select">
+      <select name="backend">
+        <option value="auto">Auto</option>
+        <option value="ssl">OpenSSL</option>
+        <option value="rtls">Rustls</option>
+        <option value="utls">BoringSSL</option>
+      </select>
+      {% include ".icons/lucide/chevron-down.svg" %}
+    </span>
+  </label>
+  {% for name, title, options in [
+    ('version', 'TLS version', [('', 'Backend default'), ('3', 'TLS 1.3 only'), ('2', 'TLS 1.2 only')]),
+    ('trust', 'Certificate trust', [
+      ('default', 'Default CA store'), ('custom', 'Custom PEM bundle'), ('none', '⚠ Disable certification validation')
+    ]),
+    ('strategy', 'Revocation', [
+      ('', 'Session default'), ('PREFER_OCSP', 'Prefer OCSP'), ('PREFER_CRL', 'Prefer CRL'),
+      ('CHECK_ALL', 'Check OCSP and CRL'), ('none', '⚠ Disable revocation checks')
+    ])
+  ] %}
+    <label>{{ title }}
+      <span class="builder-select">
+        <select name="{{ name }}">
+          {% for value, label in options %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
+        </select>
+        {% include ".icons/lucide/chevron-down.svg" %}
+      </span>
+    </label>
+  {% endfor %}
+  <div class="tls-warning" role="status" hidden>
+    {% include ".icons/lucide/triangle-alert.svg" %}<span></span>
+  </div>
+</div>
+<label class="builder-toggle">
+  <span>Strict revocation<small id="strict-hint"></small></span>
+  <input type="checkbox" name="strict" role="switch" aria-label="Strict revocation" aria-describedby="strict-hint">
+</label>
+<label class="builder-toggle">
+  <span>Encrypted Hello (ECH)<small id="ech-hint"></small></span>
+  <input type="checkbox" name="ech" role="switch" aria-label="Encrypted Hello (ECH)" aria-describedby="ech-hint">
+</label>

@@ -1,0 +1,62 @@
+{% if path == 'multiplexing' %}
+  {% set run = page.meta.comparison %}
+  <div class="connection race" style="--duration:{{ run.duration }}">
+    {% for key, title in [('sequential','Sequential'),('multiplexed','Multiplexed')] %}
+      <div class="schedule">
+        <div><strong>{{ title }}</strong><span><code>/get</code> arrived at <b>{{ run[key]['/get'][1] }} ms</b></span></div>
+        {% for endpoint in ['/delay/1','/get'] %}
+          {% set period = run[key][endpoint] %}
+          <div class="lane">
+            <code>{{ endpoint }}</code>
+            <div class="track" style="--start:{{ period[0] }};--end:{{ period[1] }}">
+              {% if key == 'sequential' and loop.last %}<span><em>Waiting to send</em></span>{% endif %}
+              <i aria-hidden="true"></i>
+            </div>
+          </div>
+        {% endfor %}
+      </div>
+    {% endfor %}
+    <div class="race-caption">
+      <span title="Both measurements started on the same open connection.">One recorded {{ run.protocol | replace('.0','') }} run</span>
+      <button type="button" class="race-again" hidden>{% include ".icons/lucide/rotate-ccw.svg" %}Replay timing</button>
+    </div>
+  </div>
+{% elif path == 'backends' %}
+  <div class="connection tls-example">
+    <div class="session-pair">
+      <div><span>Session A</span>{% include ".icons/lucide/arrow-right.svg" %}<b>{% include ".icons/lucide/shield-check.svg" %}Rustls</b><code>rtls</code></div>
+      <div><span>Session B</span>{% include ".icons/lucide/arrow-right.svg" %}<b>{% include ".icons/lucide/shield-check.svg" %}BoringSSL</b><code>utls</code></div>
+    </div>
+    <button class="pair-switch" role="switch" aria-checked="false" type="button" hidden>Show both sessions running together</button>
+  </div>
+{% elif path == 'dns' %}
+  <div class="connection lookup">
+    <div class="sequence" role="img" aria-label="The client asks a DNS resolver for an IP address, then sends its HTTPS request directly to the web server.">
+      <span>{% include ".icons/lucide/laptop.svg" %}Client</span>
+      <span>{% include ".icons/lucide/server.svg" %}DNS resolver</span>
+      <span>{% include ".icons/lucide/globe.svg" %}Web server</span>
+      <div class="out">DNS query</div>
+      <div class="back">IP address</div>
+      <div class="direct">HTTPS request</div>
+    </div>
+    <div class="network-view">
+      <strong>What others on your network see in the query</strong>
+      <span>Plain DNS<b>{% include ".icons/lucide/eye.svg" %}httpbingo.org</b></span>
+      <span>DNS over HTTPS<b>{% include ".icons/lucide/lock-keyhole.svg" %}Encrypted</b></span>
+    </div>
+  </div>
+{% else %}
+  <div class="connection echo" hidden>
+    <form>
+      <label for="echo-message">Your message</label>
+      <div>
+        <input id="echo-message" maxlength="96" required autocomplete="off" spellcheck="false">
+        <button type="submit">{% include ".icons/lucide/send.svg" %}Send</button>
+      </div>
+    </form>
+    <div class="reply">
+      <span>{% include ".icons/lucide/message-circle.svg" %}Echo server</span>
+      <output for="echo-message">Send a message to see the reply here.</output>
+    </div>
+  </div>
+{% endif %}
