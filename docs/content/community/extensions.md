@@ -19,6 +19,7 @@ To build your own extension, [write a DNS resolver](../guide/custom-resolvers.md
 - [**Response caching** Reuse responses in memory, on disk or in SQLite. `niquests-cache`](../extensions/cache.md){ data-icon="database" }
 - [**HTTP testing** Match requests and return test responses with pytest. `niquests-mock`](../extensions/testing.md){ data-icon="flask-conical" }
 - [**OpenTelemetry** Trace requests and measure connection timings. `opentelemetry-instrumentation-niquests`](../extensions/tracing.md){ data-icon="activity" }
+- [**Paymos payments** Authenticate Paymos Merchant API v1 requests, run HTTP/2 multiplexed sessions, and verify HMAC-SHA256 webhooks. `niquests-paymos`](https://pypi.org/project/niquests-paymos/){ data-icon="shield-check" }
 
 </section>
 
