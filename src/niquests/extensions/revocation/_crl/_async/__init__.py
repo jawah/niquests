@@ -165,7 +165,9 @@ async def verify(
     # they use a cert that IS NOT in the chain
     # to sign the response. It's weird but true.
     # see https://github.com/jawah/niquests/issues/274
-    ignore_signature_without_strict = is_private_ip(conn_info.destination_address[0]) or bool(proxies)
+    ignore_signature_without_strict = (
+        bool(proxies) or conn_info.destination_address is not None and is_private_ip(conn_info.destination_address[0])
+    )
     verify_signature = strict is True or ignore_signature_without_strict is False
 
     peer_certificate: Certificate = _parse_x509_der_cached(conn_info.certificate_der)
