@@ -232,8 +232,12 @@ class SharableLimitedDict(typing.MutableMapping):
 
     def __setitem__(self, key, value):
         with self._lock:
-            if self._max_size and len(self._store) >= self._max_size and key not in self._store:
-                self._store.popitem()
+            if key in self._store:
+                # refresh the entry so it is evicted last
+                del self._store[key]
+            elif self._max_size and len(self._store) >= self._max_size:
+                # evict the oldest entry, not the most recently added one
+                del self._store[next(iter(self._store))]
 
             self._store[key] = value
 
@@ -273,10 +277,7 @@ class QuicSharedCache(SharableLimitedDict):
             if key in self._exclusion_store:
                 return
 
-            if self._max_size and len(self._store) >= self._max_size and key not in self._store:
-                self._store.popitem()
-
-            self._store[key] = value
+            super().__setitem__(key, value)
 
     def __delitem__(self, key):
         with self._lock:
