@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 
 from ._compat import iscoroutinefunction
 from .cookies import extract_cookies_to_jar
-from .utils import _get_body_seek, parse_dict_header
+from .utils import DEFAULT_PORTS, _get_body_seek, parse_dict_header
 
 if typing.TYPE_CHECKING:
     from .models import PreparedRequest
@@ -121,6 +121,27 @@ class HTTPProxyAuth(HTTPBasicAuth):
         return r
 
 
+def _same_origin(origin_url: str, target_url: str) -> bool:
+    """Return whether credentials bound to origin_url may be sent to target_url."""
+    old_parsed = urlsplit(origin_url)
+    new_parsed = urlsplit(target_url)
+    if old_parsed.hostname != new_parsed.hostname:
+        return False
+    if (
+        old_parsed.scheme == "http"
+        and old_parsed.port in (80, None)
+        and new_parsed.scheme == "https"
+        and new_parsed.port in (443, None)
+    ):
+        return True
+    changed_port = old_parsed.port != new_parsed.port
+    changed_scheme = old_parsed.scheme != new_parsed.scheme
+    default_port = (DEFAULT_PORTS.get(old_parsed.scheme, None), None)
+    if not changed_scheme and old_parsed.port in default_port and new_parsed.port in default_port:
+        return True
+    return not (changed_port or changed_scheme)
+
+
 @dataclass
 class DigestAuthState:
     """Container for digest auth state per task/thread"""
@@ -132,6 +153,7 @@ class DigestAuthState:
     pos: int | None = None
     num_401_calls: int | None = None
     entity_hash: str | None = None
+    origin_url: str | None = None
 
     def set_challenge(self, header: str) -> None:
         fields = parse_dict_header(re.sub(r"digest ", "", header, count=1, flags=re.IGNORECASE))
@@ -316,6 +338,15 @@ class HTTPDigestAuth(AuthBase):
             state.num_401_calls = 1
             return r
 
+        if (
+            state.origin_url is not None
+            and r.request is not None
+            and r.request.url is not None
+            and not _same_origin(state.origin_url, r.request.url)
+        ):
+            state.num_401_calls = 1
+            return r
+
         s_auth = r.headers.get("www-authenticate", "")
 
         if "digest" in s_auth.lower() and state.num_401_calls < 2:  # type: ignore[operator]
@@ -366,6 +397,15 @@ class HTTPDigestAuth(AuthBase):
             state.num_401_calls = 1
             return r
 
+        if (
+            state.origin_url is not None
+            and r.request is not None
+            and r.request.url is not None
+            and not _same_origin(state.origin_url, r.request.url)
+        ):
+            state.num_401_calls = 1
+            return r
+
         s_auth = r.headers.get("www-authenticate", "")
 
         if "digest" in s_auth.lower() and state.num_401_calls < 2:  # type: ignore[operator]
@@ -410,6 +450,11 @@ class HTTPDigestAuth(AuthBase):
             # file position of the previous body. Ensure it's set to
             # None.
             state.pos = None
+        if state.origin_url is not None and r.url is not None and not _same_origin(state.origin_url, r.url):
+            state.last_nonce = ""
+            state.nonce_count = 0
+            state.chal = {}
+        state.origin_url = r.url
         if state.last_nonce:
             authorization = self._authorization(r, state)
             if authorization is not None:
@@ -466,6 +511,11 @@ class AsyncHTTPDigestAuth(HTTPDigestAuth, AsyncAuthBase):
             # file position of the previous body. Ensure it's set to
             # None.
             state.pos = None
+        if state.origin_url is not None and r.url is not None and not _same_origin(state.origin_url, r.url):
+            state.last_nonce = ""
+            state.nonce_count = 0
+            state.chal = {}
+        state.origin_url = r.url
         if state.last_nonce:
             authorization = await self._async_authorization(r, state)
             if authorization is not None:

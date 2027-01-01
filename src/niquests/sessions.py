@@ -27,7 +27,7 @@ from ._constant import (
     WRITE_DEFAULT_TIMEOUT,
 )
 from .adapters import BaseAdapter, HTTPAdapter
-from .auth import _basic_auth_str
+from .auth import HTTPDigestAuth, _basic_auth_str
 from .cookies import (
     RequestsCookieJar,
     coerce_to_requests_cookiejar,
@@ -2208,10 +2208,27 @@ class Session:
         assert url is not None and headers is not None, "Rebuild auth based on uninitialized PreparedRequest"
         assert response.request and response.request.url, "Rebuild auth based on nonexistent Response->PreparedRequest"
 
-        if "Authorization" in headers and self.should_strip_auth(response.request.url, url):
+        if self.should_strip_auth(response.request.url, url):
             # If we get redirected to a new host, we should strip out any
-            # authentication headers.
-            del headers["Authorization"]
+            # authentication headers and digest response hooks.
+            if "Authorization" in headers:
+                del headers["Authorization"]
+            if isinstance(prepared_request.hooks, dict):
+                response_hooks = prepared_request.hooks.get("response")
+                if isinstance(response_hooks, list):
+                    filtered_hooks = [
+                        hook for hook in response_hooks if not isinstance(getattr(hook, "__self__", None), HTTPDigestAuth)
+                    ]
+                    if len(filtered_hooks) != len(response_hooks):
+                        prepared_request.hooks = {
+                            **prepared_request.hooks,
+                            "response": filtered_hooks,
+                        }
+                elif callable(response_hooks) and isinstance(getattr(response_hooks, "__self__", None), HTTPDigestAuth):
+                    prepared_request.hooks = {
+                        **prepared_request.hooks,
+                        "response": [],
+                    }
 
         # .netrc might have more auth for us on our new host.
         new_auth = get_netrc_auth(url) if self.trust_env else None

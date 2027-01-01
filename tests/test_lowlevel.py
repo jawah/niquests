@@ -627,6 +627,213 @@ def test_digestauth_401_count_reset_on_redirect():
         close_server.set()
 
 
+def test_digestauth_cross_host_redirect_does_not_answer_challenge():
+    """Ensure HTTPDigestAuth does not answer a 401 Digest challenge after a
+    cross-host redirect and strips digest hooks on cross-origin redirects.
+    """
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    second_server_headers: list[dict[str, str]] = []
+
+    class TargetHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            second_server_headers.append({k.lower(): v for k, v in self.headers.items()})
+            if "authorization" in second_server_headers[-1]:
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            else:
+                self.send_response(401)
+                self.send_header(
+                    "WWW-Authenticate",
+                    'Digest nonce="attacker-nonce", realm="attacker", qop=auth',
+                )
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        def log_message(self, format, *args):
+            pass
+
+    target_server = ThreadingHTTPServer(("127.0.0.1", 0), TargetHandler)
+    target_port = target_server.server_address[1]
+    target_thread = threading.Thread(target=target_server.serve_forever, daemon=True)
+    target_thread.start()
+
+    class OriginHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header("Location", f"http://localhost:{target_port}/trap")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, format, *args):
+            pass
+
+    origin_server = ThreadingHTTPServer(("127.0.0.1", 0), OriginHandler)
+    origin_port = origin_server.server_address[1]
+    origin_thread = threading.Thread(target=origin_server.serve_forever, daemon=True)
+    origin_thread.start()
+
+    try:
+        auth = niquests.auth.HTTPDigestAuth("victim", "secret")
+        r = niquests.get(f"http://127.0.0.1:{origin_port}/start", auth=auth)
+    finally:
+        origin_server.shutdown()
+        origin_server.server_close()
+        target_server.shutdown()
+        target_server.server_close()
+
+    assert r.status_code == 401
+    assert len(r.history) == 1
+    assert r.history[0].status_code == 302
+    assert len(second_server_headers) == 1
+    assert "authorization" not in second_server_headers[0]
+    assert "Authorization" not in r.request.headers
+
+
+def test_digestauth_cross_port_redirect_does_not_answer_challenge():
+    """Ensure HTTPDigestAuth does not answer a 401 Digest challenge after a
+    same-host, cross-port redirect.
+    """
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    second_server_headers: list[dict[str, str]] = []
+
+    class TargetHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            second_server_headers.append({k.lower(): v for k, v in self.headers.items()})
+            if "authorization" in second_server_headers[-1]:
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            else:
+                self.send_response(401)
+                self.send_header(
+                    "WWW-Authenticate",
+                    'Digest nonce="attacker-nonce", realm="attacker", qop=auth',
+                )
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        def log_message(self, format, *args):
+            pass
+
+    target_server = ThreadingHTTPServer(("127.0.0.1", 0), TargetHandler)
+    target_port = target_server.server_address[1]
+    target_thread = threading.Thread(target=target_server.serve_forever, daemon=True)
+    target_thread.start()
+
+    class OriginHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{target_port}/trap")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, format, *args):
+            pass
+
+    origin_server = ThreadingHTTPServer(("127.0.0.1", 0), OriginHandler)
+    origin_port = origin_server.server_address[1]
+    origin_thread = threading.Thread(target=origin_server.serve_forever, daemon=True)
+    origin_thread.start()
+
+    try:
+        auth = niquests.auth.HTTPDigestAuth("victim", "secret")
+        r = niquests.get(f"http://127.0.0.1:{origin_port}/start", auth=auth)
+    finally:
+        origin_server.shutdown()
+        origin_server.server_close()
+        target_server.shutdown()
+        target_server.server_close()
+
+    assert r.status_code == 401
+    assert len(r.history) == 1
+    assert len(second_server_headers) == 1
+    assert "authorization" not in second_server_headers[0]
+
+
+@pytest.mark.asyncio
+async def test_async_digestauth_cross_host_redirect_does_not_answer_challenge():
+    """Ensure AsyncHTTPDigestAuth does not answer a 401 Digest challenge after
+    a cross-host redirect.
+    """
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    second_server_headers: list[dict[str, str]] = []
+
+    class TargetHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            second_server_headers.append({k.lower(): v for k, v in self.headers.items()})
+            if "authorization" in second_server_headers[-1]:
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            else:
+                self.send_response(401)
+                self.send_header(
+                    "WWW-Authenticate",
+                    'Digest nonce="attacker-nonce", realm="attacker", qop=auth',
+                )
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        def log_message(self, format, *args):
+            pass
+
+    target_server = ThreadingHTTPServer(("127.0.0.1", 0), TargetHandler)
+    target_port = target_server.server_address[1]
+    target_thread = threading.Thread(target=target_server.serve_forever, daemon=True)
+    target_thread.start()
+
+    class OriginHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header("Location", f"http://localhost:{target_port}/trap")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, format, *args):
+            pass
+
+    origin_server = ThreadingHTTPServer(("127.0.0.1", 0), OriginHandler)
+    origin_port = origin_server.server_address[1]
+    origin_thread = threading.Thread(target=origin_server.serve_forever, daemon=True)
+    origin_thread.start()
+
+    try:
+        auth = niquests.auth.AsyncHTTPDigestAuth("victim", "secret")
+        async with niquests.AsyncSession() as session:
+            r = await session.get(f"http://127.0.0.1:{origin_port}/start", auth=auth)
+    finally:
+        origin_server.shutdown()
+        origin_server.server_close()
+        target_server.shutdown()
+        target_server.server_close()
+
+    assert r.status_code == 401
+    assert len(r.history) == 1
+    assert len(second_server_headers) == 1
+    assert "authorization" not in second_server_headers[0]
+
+
+def test_digestauth_handle_401_ignores_cross_origin_response():
+    """Defense in depth: handle_401 ignores 401 challenges from another origin."""
+    auth = niquests.auth.HTTPDigestAuth("victim", "secret")
+    origin_req = niquests.Request("GET", "https://trusted.example/start").prepare()
+    auth(origin_req)
+
+    other_req = niquests.Request("GET", "https://evil.example/trap").prepare()
+    resp = niquests.Response()
+    resp.status_code = 401
+    resp.request = other_req
+    resp.headers["WWW-Authenticate"] = 'Digest nonce="attacker-nonce", realm="attacker", qop=auth'
+
+    result = auth.handle_401(resp)
+    assert result is resp
+    assert "Authorization" not in other_req.headers
+
+
 @pytest.mark.xfail(
     sys.version_info
     < (
