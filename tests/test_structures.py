@@ -124,6 +124,25 @@ def test_quic_cache_eviction(cache_cls):
     assert dict(cache) == {("first.example", 443): ("first.example", 443)}
 
 
+@pytest.mark.parametrize("cache_cls", [SharableLimitedDict, QuicSharedCache, AsyncQuicSharedCache])
+def test_cache_evicts_oldest_entry(cache_cls):
+    cache = cache_cls(max_size=3)
+    for name in ("first", "second", "third", "fourth", "fifth"):
+        cache[name] = name
+    assert list(cache) == ["third", "fourth", "fifth"]
+
+
+@pytest.mark.parametrize("cache_cls", [SharableLimitedDict, QuicSharedCache, AsyncQuicSharedCache])
+def test_cache_update_refreshes_entry(cache_cls):
+    cache = cache_cls(max_size=3)
+    cache["first"] = 1
+    cache["second"] = 2
+    cache["third"] = 3
+    cache["first"] = 4
+    cache["fourth"] = 5
+    assert dict(cache) == {"third": 3, "first": 4, "fourth": 5}
+
+
 class TestLookupDict:
     @pytest.fixture(autouse=True)
     def setup(self):
